@@ -40,18 +40,48 @@ namespace Efferent.HL7.V2
 
         protected override void ProcessValue()
         {
-            var allFields = _value.Split(this.Encoding.FieldDelimiter);
+            var valueSpan = _value.AsSpan();
+            char fieldDelim = this.Encoding.FieldDelimiter;
+            int start = 0;
 
-            for (int i = 1; i < allFields.Length; i++)
+            // Find the first field delimiter to skip the segment name (fields 0 is segment name)
+            int delimIdx = valueSpan.IndexOf(fieldDelim);
+            if (delimIdx == -1)
+                return; // no fields
+
+            start = delimIdx + 1;
+
+            while (start <= valueSpan.Length)
             {
-                string strField = allFields[i];
+                // Find the next field delimiter
+                int nextDelim = valueSpan.Slice(start).IndexOf(fieldDelim);
+
+                string strField;
+                if (nextDelim == -1)
+                {
+                    // Last field (or empty if start == valueSpan.Length)
+                    strField = (start < valueSpan.Length) ? valueSpan.Slice(start).ToString() : string.Empty;
+                }
+                else
+                {
+                    strField = valueSpan.Slice(start, nextDelim).ToString();
+                }
+
                 Field field = new Field(this.Encoding);
 
-                if (Name == "MSH" && i == 1)
+                // Determine field index (1-based)
+                int fieldIndex = this.FieldList.Count + (Name == "MSH" ? 2 : 1);
+
+                if (Name == "MSH" && fieldIndex == 2)
                     field.IsDelimitersField = true; // special case
 
                 field.Value = strField;
                 this.FieldList.Add(field);
+
+                if (nextDelim == -1)
+                    break;
+
+                start = start + nextDelim + 1;
             }
 
             if (this.Name == "MSH")

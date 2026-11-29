@@ -25,7 +25,7 @@ namespace Benchmarks
             {
                 var baseJob = Job.MediumRun;
 
-                AddJob(baseJob.WithMsBuildArguments("/p:HL7V2Version=3.7.2").WithId("NuGet 3.7.2").AsBaseline());
+                AddJob(baseJob.WithMsBuildArguments("/p:HL7V2Version=3.8.1").WithId("NuGet 3.8.1").AsBaseline());
                 AddJob(baseJob.WithId("Local"));
             }
         }

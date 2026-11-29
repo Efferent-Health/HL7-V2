@@ -46,30 +46,67 @@ namespace Efferent.HL7.V2
                 return;
             }
 
-            this.HasRepetitions = _value.Contains(this.Encoding.RepeatDelimiter.ToString());
+            var valueSpan = _value.AsSpan();
+            char repeatDelim = this.Encoding.RepeatDelimiter;
+            char componentDelim = this.Encoding.ComponentDelimiter;
+
+            this.HasRepetitions = valueSpan.IndexOf(repeatDelim) >= 0;
 
             if (this.HasRepetitions)
             {
-                var individualFields = _value.Split(this.Encoding.RepeatDelimiter);
-                _RepetitionList = new List<Field>(individualFields.Length);
-                
-                for (int index = 0; index < individualFields.Length; index++)
+                _RepetitionList = new List<Field>();
+                int start = 0;
+
+                while (start <= valueSpan.Length)
                 {
-                    Field field = new Field(individualFields[index], this.Encoding);
+                    int nextDelim = valueSpan.Slice(start).IndexOf(repeatDelim);
+
+                    string strField;
+                    if (nextDelim == -1)
+                    {
+                        strField = (start < valueSpan.Length) ? valueSpan.Slice(start).ToString() : string.Empty;
+                    }
+                    else
+                    {
+                        strField = valueSpan.Slice(start, nextDelim).ToString();
+                    }
+
+                    Field field = new Field(strField, this.Encoding);
                     _RepetitionList.Add(field);
+
+                    if (nextDelim == -1)
+                        break;
+
+                    start = start + nextDelim + 1;
                 }
             }
             else
             {
-                var allComponents = _value.Split(this.Encoding.ComponentDelimiter);
+                this.ComponentList = new ComponentCollection();
+                int start = 0;
 
-                this.ComponentList = new ComponentCollection(allComponents.Length);
-
-                foreach (string strComponent in allComponents)
+                while (start <= valueSpan.Length)
                 {
+                    int nextDelim = valueSpan.Slice(start).IndexOf(componentDelim);
+
+                    string strComponent;
+                    if (nextDelim == -1)
+                    {
+                        strComponent = (start < valueSpan.Length) ? valueSpan.Slice(start).ToString() : string.Empty;
+                    }
+                    else
+                    {
+                        strComponent = valueSpan.Slice(start, nextDelim).ToString();
+                    }
+
                     Component component = new Component(this.Encoding);
                     component.Value = strComponent;
                     this.ComponentList.Add(component);
+
+                    if (nextDelim == -1)
+                        break;
+
+                    start = start + nextDelim + 1;
                 }
 
                 this.IsComponentized = this.ComponentList.Count > 1;

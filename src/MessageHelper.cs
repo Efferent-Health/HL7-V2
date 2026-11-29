@@ -12,9 +12,6 @@ namespace Efferent.HL7.V2
     /// </summary>
     public static partial class MessageHelper
     {
-        private static readonly string[] lineSeparators = { "\r\n", "\n\r", "\r", "\n" };
-
-#if NET7_0_OR_GREATER
         [GeneratedRegex(@"^([A-Z][A-Z][A-Z1-9])([\(\[]([0-9]+)[\)\]]){0,1}$")]
         internal static partial Regex SegmentRegex();
 
@@ -24,23 +21,10 @@ namespace Efferent.HL7.V2
         [GeneratedRegex(@"^[1-9]([0-9]{1,2})?$")]
         internal static partial Regex OtherRegex();
 
-        [GeneratedRegex("\x0B(.*?)\x1C\x0D", RegexOptions.Singleline)]
-        private static partial Regex ExtractMessagesRegex();
+
 
         [GeneratedRegex(@"^\s*((?:18|19|20)[0-9]{2})(?:(1[0-2]|0[1-9])(?:(3[0-1]|[1-2][0-9]|0[1-9])(?:([0-1][0-9]|2[0-3])(?:([0-5][0-9])(?:([0-5][0-9](?:\.[0-9]{1,4})?)?)?)?)?)?)?(?:([+-][0-1][0-9]|[+-]2[0-3])([0-5][0-9]))?\s*$", RegexOptions.Singleline)]
         private static partial Regex ParseDateTimeRegex();
-#else
-        internal static Regex SegmentRegex() => _segmentRegex;
-        internal static Regex FieldRegex() => _fieldRegex;
-        internal static Regex OtherRegex() => _otherRegex;
-        private static Regex ExtractMessagesRegex() => _extractMessagesRegex;
-        private static Regex ParseDateTimeRegex() => _parseDateTimeRegex;
-        private static readonly Regex _segmentRegex = new Regex(@"^([A-Z][A-Z][A-Z1-9])([\(\[]([0-9]+)[\)\]]){0,1}$");
-        private static readonly Regex _fieldRegex = new Regex(@"^([0-9]+)([\(\[]([0-9]+)[\)\]]){0,1}$");
-        private static readonly Regex _otherRegex = new Regex(@"^[1-9]([0-9]{1,2})?$");
-        private static readonly Regex _extractMessagesRegex = new Regex("\x0B(.*?)\x1C\x0D", RegexOptions.Singleline);
-        private static readonly Regex _parseDateTimeRegex = new Regex(@"^\s*((?:18|19|20)[0-9]{2})(?:(1[0-2]|0[1-9])(?:(3[0-1]|[1-2][0-9]|0[1-9])(?:([0-1][0-9]|2[0-3])(?:([0-5][0-9])(?:([0-5][0-9](?:\.[0-9]{1,4})?)?)?)?)?)?)?(?:([+-][0-1][0-9]|[+-]2[0-3])([0-5][0-9]))?\s*$", RegexOptions.Singleline);
-#endif
 
         /// <summary>
         /// Splits a string into a list of substrings based on the specified string delimiter.
@@ -85,7 +69,67 @@ namespace Efferent.HL7.V2
         /// <returns>A list of segment strings extracted from the message, excluding empty or whitespace-only segments.</returns>
         public static List<string> SplitMessage(string message)
         {
-            return message.Split(lineSeparators, StringSplitOptions.None).Where(m => !string.IsNullOrWhiteSpace(m)).ToList();
+            var list = new List<string>();
+            var span = message.AsSpan();
+            int start = 0;
+
+            while (start <= span.Length)
+            {
+                // Find the next segment delimiter
+                int delimIdx = IndexOfAnySegmentDelimiter(span, start);
+
+                string segment;
+                if (delimIdx == -1)
+                {
+                    // Last segment (or empty if start == span.Length)
+                    segment = (start < span.Length) ? span.Slice(start).ToString() : string.Empty;
+                }
+                else
+                {
+                    segment = span.Slice(start, delimIdx - start).ToString();
+                }
+
+                if (!string.IsNullOrWhiteSpace(segment))
+                    list.Add(segment);
+
+                if (delimIdx == -1)
+                    break;
+
+                // Skip past the delimiter (handle \r\n and \n\r)
+                int delimLen = GetSegmentDelimiterLength(span, delimIdx);
+                start = delimIdx + delimLen;
+            }
+
+            return list;
+        }
+
+        /// <summary>
+        /// Finds the index of any segment delimiter (\r\n, \n\r, \r, or \n) starting from the given position.
+        /// </summary>
+        private static int IndexOfAnySegmentDelimiter(ReadOnlySpan<char> span, int start)
+        {
+            for (int i = start; i < span.Length; i++)
+            {
+                char c = span[i];
+                if (c == '\r' || c == '\n')
+                    return i;
+            }
+            return -1;
+        }
+
+        /// <summary>
+        /// Gets the length of the segment delimiter at the given position (handles \r\n and \n\r).
+        /// </summary>
+        private static int GetSegmentDelimiterLength(ReadOnlySpan<char> span, int delimIdx)
+        {
+            if (delimIdx + 1 < span.Length)
+            {
+                char c = span[delimIdx];
+                char next = span[delimIdx + 1];
+                if ((c == '\r' && next == '\n') || (c == '\n' && next == '\r'))
+                    return 2;
+            }
+            return 1;
         }
 
         /// <summary>
@@ -105,12 +149,41 @@ namespace Efferent.HL7.V2
         /// <returns>An array of HL7 message strings extracted from within the MLLP framing characters.</returns>
         public static string[] ExtractMessages(string messages)
         {
-            var matches = ExtractMessagesRegex().Matches(messages);
-            var list = new List<string>();
+            if (string.IsNullOrEmpty(messages))
+                return Array.Empty<string>();
 
-            foreach (Match m in matches)
+            var list = new List<string>();
+            var span = messages.AsSpan();
+            int start = 0;
+
+            while (start < span.Length)
             {
-                list.Add(m.Groups[1].Value);
+                // Find MLLP start block (VT = 0x0B)
+                int vtIdx = span.Slice(start).IndexOf('\x0B');
+                if (vtIdx == -1)
+                    break;
+
+                int absVtIdx = start + vtIdx;
+
+                // Find MLLP end block (FS = 0x1C) after the VT
+                int fsIdx = span.Slice(absVtIdx + 1).IndexOf('\x1C');
+                if (fsIdx == -1)
+                    break;
+
+                int absFsIdx = absVtIdx + 1 + fsIdx;
+
+                // The message is between VT and FS (optionally followed by CR = 0x0D)
+                int msgStart = absVtIdx + 1;
+                int msgEnd = absFsIdx;
+
+                // Skip trailing CR if present
+                if (msgEnd < span.Length && span[msgEnd] == '\x0D')
+                    msgEnd--;
+
+                if (msgEnd > msgStart)
+                    list.Add(span.Slice(msgStart, msgEnd - msgStart).ToString());
+
+                start = absFsIdx + 1;
             }
 
             return list.ToArray();

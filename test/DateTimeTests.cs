@@ -80,7 +80,6 @@ namespace Efferent.HL7.V2.Test
             Assert.AreEqual(new TimeSpan(-23, 58, 0), offset);
         }
 
-#if NET8_0_OR_GREATER
         [TestMethod]
         public void ParseDateTimeMicroseconds_Correctness()
         {
@@ -116,7 +115,6 @@ namespace Efferent.HL7.V2.Test
             Assert.AreEqual(DateTimeKind.Utc, date.Kind);
             Assert.AreEqual(new TimeSpan(-23, 58, 0), offset);
         }
-#endif
 
         [TestMethod]
         public void ParseDateTime_WithException()

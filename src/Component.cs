@@ -55,24 +55,47 @@ namespace Efferent.HL7.V2
         /// </summary>
         protected override void ProcessValue()
         {
-            string[] allSubComponents;
-
             if (this.isDelimiter)
-                allSubComponents = new string[] { this.Value }; // fixed single-element array initializer
-            else
-                allSubComponents = _value.Split(this.Encoding.SubComponentDelimiter);
-
-            if (allSubComponents.Length > 1)
-                this.IsSubComponentized = true;
-
-            SubComponentList.Clear(); // in case there's existing data in there
-            SubComponentList.Capacity = allSubComponents.Length;
-
-            foreach (string strSubComponent in allSubComponents)
             {
+                SubComponent subComponent = new SubComponent(this.Value, this.Encoding);
+                SubComponentList.Add(subComponent);
+                return;
+            }
+
+            var valueSpan = _value.AsSpan();
+            char subCompDelim = this.Encoding.SubComponentDelimiter;
+            int start = 0;
+            bool hasMultiple = false;
+
+            SubComponentList.Clear();
+
+            while (start <= valueSpan.Length)
+            {
+                int nextDelim = valueSpan.Slice(start).IndexOf(subCompDelim);
+
+                string strSubComponent;
+                if (nextDelim == -1)
+                {
+                    strSubComponent = (start < valueSpan.Length) ? valueSpan.Slice(start).ToString() : string.Empty;
+                }
+                else
+                {
+                    strSubComponent = valueSpan.Slice(start, nextDelim).ToString();
+                }
+
                 SubComponent subComponent = new SubComponent(strSubComponent, this.Encoding);
                 SubComponentList.Add(subComponent);
+
+                if (nextDelim == -1)
+                    break;
+
+                if (!hasMultiple && SubComponentList.Count > 1)
+                    hasMultiple = true;
+
+                start = start + nextDelim + 1;
             }
+
+            this.IsSubComponentized = hasMultiple || SubComponentList.Count > 1;
         }
 
         /// <summary>
