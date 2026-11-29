@@ -740,19 +740,13 @@ namespace Efferent.HL7.V2
         private static Field getField(Segment segment, string index)
         {
             int repetition = 0;
-            var matches = MessageHelper.FieldRegex().Matches(index);
-
-            if (matches.Count < 1)
+            if (!MessageHelper.TryParseFieldRef(index.AsSpan(), out int fieldIndex, out int? repIndex))
                 throw new HL7Exception("Invalid field index");
 
-            if (Int32.TryParse(matches[0].Groups[1].Value, out int fieldIndex))
-                fieldIndex--;
+            fieldIndex--;
 
-            if (matches[0].Length > 3)
-            {
-                if (Int32.TryParse(matches[0].Groups[3].Value, out repetition))
-                    repetition--;
-            }
+            if (repIndex.HasValue)
+                repetition = repIndex.Value - 1;
 
             var field = segment.FieldList[fieldIndex];
 
@@ -772,13 +766,10 @@ namespace Efferent.HL7.V2
         /// <returns>A boolean indicating whether the field has repetitions</returns>
         private static int getFieldRepetitions(Segment segment, string index)
         {
-            var matches = MessageHelper.FieldRegex().Matches(index);
-
-            if (matches.Count < 1)
+            if (!MessageHelper.TryParseFieldRef(index.AsSpan(), out int fieldIndex, out int? repIndex))
                 return 0;
 
-            if (Int32.TryParse(matches[0].Groups[1].Value, out int fieldIndex))
-                fieldIndex--;
+            fieldIndex--;
 
             var field = segment.FieldList[fieldIndex];
 
@@ -944,7 +935,7 @@ namespace Efferent.HL7.V2
                 {
                     for (int i = 1; i < allComponents.Length; i++)
                     {
-                        if (i == 1 && MessageHelper.FieldRegex().IsMatch(allComponents[i]))
+                        if (i == 1 && MessageHelper.TryParseFieldRef(allComponents[i].AsSpan(), out _, out _))
                             isValid = true;
                         else if (i > 1 && MessageHelper.OtherRegex().IsMatch(allComponents[i]))
                             isValid = true;

@@ -15,13 +15,49 @@ namespace Efferent.HL7.V2
         [GeneratedRegex(@"^([A-Z][A-Z][A-Z1-9])([\(\[]([0-9]+)[\)\]]){0,1}$")]
         internal static partial Regex SegmentRegex();
 
-        [GeneratedRegex(@"^([0-9]+)([\(\[]([0-9]+)[\)\]]){0,1}$")]
-        internal static partial Regex FieldRegex();
+        internal static bool TryParseFieldRef(ReadOnlySpan<char> s, out int fieldIndex, out int? repIndex)
+        {
+            fieldIndex = 0;
+            repIndex = null;
+
+            int i = 0;
+            int startDigits = i;
+            while (i < s.Length && char.IsAsciiDigit(s[i]))
+                i++;
+
+            if (i == startDigits) // must have at least one digit
+                return false;
+
+            if (!int.TryParse(s[startDigits..i], out fieldIndex))
+                return false;
+
+            if (i == s.Length)
+                return true;
+
+            // Optional ([0-9]+) or [[0-9]+] at the end
+            char open = s[i];
+            if (open is not ('(' or '['))
+                return false;
+
+            char close = open == '(' ? ')' : ']';
+            i++;
+
+            int repStart = i;
+            while (i < s.Length && char.IsAsciiDigit(s[i]))
+                i++;
+
+            if (i == repStart || i != s.Length - 1 || s[i] != close)
+                return false;
+
+            if (!int.TryParse(s[repStart..i], out int rep))
+                return false;
+
+            repIndex = rep;
+            return true;
+        }
 
         [GeneratedRegex(@"^[1-9]([0-9]{1,2})?$")]
         internal static partial Regex OtherRegex();
-
-
 
         [GeneratedRegex(@"^\s*((?:18|19|20)[0-9]{2})(?:(1[0-2]|0[1-9])(?:(3[0-1]|[1-2][0-9]|0[1-9])(?:([0-1][0-9]|2[0-3])(?:([0-5][0-9])(?:([0-5][0-9](?:\.[0-9]{1,4})?)?)?)?)?)?)?(?:([+-][0-1][0-9]|[+-]2[0-3])([0-5][0-9]))?\s*$", RegexOptions.Singleline)]
         private static partial Regex ParseDateTimeRegex();
