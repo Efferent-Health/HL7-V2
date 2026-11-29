@@ -228,14 +228,14 @@ namespace Efferent.HL7.V2
 
             if (isValid)
             {
-                if (!MessageHelper.TryParseSegmentRef(allComponents[0].AsSpan(), out ReadOnlySpan<char> segCode, out int? repIndex))
+                if (!MessageHelper.TryParseSegmentRef(allComponents[0].AsSpan(), out ReadOnlySpan<char> segCode, out int repIndex))
                     throw new HL7Exception("Request format is not valid: " + strValueFormat);
 
                 segmentName = segCode.ToString();
 
-                if (repIndex.HasValue)
+                if (repIndex > 0)
                 {
-                    segmentOccurrence = repIndex.Value - 1;
+                    segmentOccurrence = repIndex - 1;
                 }
 
                 if (SegmentList.ContainsKey(segmentName))
@@ -737,13 +737,13 @@ namespace Efferent.HL7.V2
         private static Field getField(Segment segment, string index)
         {
             int repetition = 0;
-            if (!MessageHelper.TryParseFieldRef(index.AsSpan(), out int fieldIndex, out int? repIndex))
+            if (!MessageHelper.TryParseFieldRef(index.AsSpan(), out int fieldIndex, out int repIndex))
                 throw new HL7Exception("Invalid field index");
 
             fieldIndex--;
 
-            if (repIndex.HasValue)
-                repetition = repIndex.Value - 1;
+            if (repIndex > 0)
+                repetition = repIndex - 1;
 
             var field = segment.FieldList[fieldIndex];
 
@@ -763,7 +763,7 @@ namespace Efferent.HL7.V2
         /// <returns>A boolean indicating whether the field has repetitions</returns>
         private static int getFieldRepetitions(Segment segment, string index)
         {
-            if (!MessageHelper.TryParseFieldRef(index.AsSpan(), out int fieldIndex, out int? repIndex))
+            if (!MessageHelper.TryParseFieldRef(index.AsSpan(), out int fieldIndex, out int repIndex))
                 return 0;
 
             fieldIndex--;
