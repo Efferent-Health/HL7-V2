@@ -31,10 +31,9 @@ jobs:
         with:
           dotnet-version: ${{ matrix.dotnet }}
 
-      - name: Compile source (${{ matrix.tfm }} + .NETStandard)
+      - name: Compile source (${{ matrix.tfm }})
         run: |
           dotnet build src/HL7-V2.csproj --configuration Release -f ${{ matrix.tfm }}
-          dotnet build src/HL7-V2.csproj --configuration Release -f netstandard2.0
 
       - name: Run unit tests (${{ matrix.tfm }})
         run: dotnet test test/HL7Test.csproj --configuration Release --logger:trx -f ${{ matrix.tfm }}
