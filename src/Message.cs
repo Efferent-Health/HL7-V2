@@ -1,13 +1,9 @@
 ﻿using System;
 using System.Collections.Generic;
-using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text;
-using System.Text.RegularExpressions;
 using System.Threading.Tasks;
-
-#pragma warning disable CA1854
 
 namespace Efferent.HL7.V2
 {
@@ -238,9 +234,9 @@ namespace Efferent.HL7.V2
                     segmentOccurrence = repIndex - 1;
                 }
 
-                if (SegmentList.ContainsKey(segmentName))
+                if (SegmentList.TryGetValue(segmentName, out var segments))
                 {
-                    var segment = SegmentList[segmentName][segmentOccurrence];
+                    var segment = segments[segmentOccurrence];
 
                     if (comCount == 4)
                     {
@@ -332,9 +328,9 @@ namespace Efferent.HL7.V2
             {
                 segmentName = allComponents[0];
 
-                if (SegmentList.ContainsKey(segmentName))
+                if (SegmentList.TryGetValue(segmentName, out var segments))
                 {
-                    foreach (var segment in SegmentList[segmentName])
+                    foreach (var segment in segments)
                     {
                         if (comCount == 4)
                         {
@@ -590,10 +586,8 @@ namespace Efferent.HL7.V2
         {
             try
             {
-                if (!SegmentList.ContainsKey(segmentName))
+                if (!SegmentList.TryGetValue(segmentName, out var list))
                     return false;
-
-                var list = SegmentList[segmentName];
 
                 if (list.Count <= index)
                     return false;
@@ -955,37 +949,69 @@ namespace Efferent.HL7.V2
         /// <param name="message">Array of message lines</param>
         private bool DecodeHexaSequences(IList<string> message, bool decomposeMultibyteLineBreaks = false)
         {
-            var esc = "\\x" + ((int)this.Encoding.EscapeCharacter).ToString("X2", CultureInfo.InvariantCulture);
-            var regex = new Regex(esc + "X([0-9A-Fa-f]*)" + esc);
+            char esc = Encoding.EscapeCharacter;
             bool hasChanged = false;
 
-            for (int i=0; i<message.Count; i++)
+            for (int i = 0; i < message.Count; i++)
             {
-                if (!message[i].Contains(Encoding.EscapeCharacter))
+                if (!message[i].Contains(esc))
                     continue;
 
-                string replaced = regex.Replace(message[i], match =>
+                var sb = new StringBuilder(message[i].Length);
+                int j = 0;
+                bool changed = false;
+
+                while (j < message[i].Length)
                 {
-                    string hexValue = match.Groups[1].Value;
+                    if (message[i][j] == esc && j + 1 < message[i].Length && message[i][j + 1] == 'X')
+                    {
+                        int k = j + 2;
+                        while (k < message[i].Length && IsHexDigit(message[i][k]))
+                            k++;
 
-                    if (decomposeMultibyteLineBreaks)
-                        return DecomposeMultibyteHexSequence(match.Value, hexValue);
+                        if (k < message[i].Length && message[i][k] == esc && k > j + 2)
+                        {
+                            string hexValue = message[i].AsSpan(j + 2, k - j - 2).ToString();
 
-                    // Does not decode CR or LF
-                    if (!IsEncodedLineBreakByte(hexValue))
-                        return HL7Encoding.DecodeHexString(hexValue);
+                            if (decomposeMultibyteLineBreaks)
+                            {
+                                string matchStr = esc + "X" + hexValue + esc;
+                                string decoded = DecomposeMultibyteHexSequence(matchStr, hexValue);
+                                sb.Append(decoded);
+                            }
+                            else if (!IsEncodedLineBreakByte(hexValue))
+                            {
+                                sb.Append(HL7Encoding.DecodeHexString(hexValue));
+                            }
+                            else
+                            {
+                                string matchStr = esc + "X" + hexValue + esc;
+                                sb.Append(matchStr);
+                            }
 
-                    return match.Value;
-                });
+                            j = k + 1;
+                            changed = true;
+                            continue;
+                        }
+                    }
 
-                if (!message[i].Equals(replaced, StringComparison.Ordinal))
+                    sb.Append(message[i][j]);
+                    j++;
+                }
+
+                if (changed)
                 {
-                    message[i] = replaced;
+                    message[i] = sb.ToString();
                     hasChanged = true;
                 }
             }
 
             return hasChanged;
+        }
+
+        private static bool IsHexDigit(char c)
+        {
+            return c is >= '0' and <= '9' or >= 'A' and <= 'F' or >= 'a' and <= 'f';
         }
 
         /// <summary>
