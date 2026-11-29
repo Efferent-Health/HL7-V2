@@ -13,7 +13,7 @@ It is not tied to any particular version of HL7 nor validates against one.
 ## Usage and compatibility
 
 This library is distributed via [nuget](https://www.nuget.org/packages/HL7-v2/latest) and targets four frameworks:
-- .NET Standard 2.0 for maximum compability, covering more than 40 .NET frameworks
+- .NET Standard 2.0 for maximum compability, covering more than 40 .NET frameworks (only version 3.x of the library)
 - .NET 8.0, 9.0 and 10.0 for better performance under the new Microsoft's cross-platform framework
 
 For using the classes and methods mentioned below, declare de following namespace:
@@ -21,6 +21,8 @@ For using the classes and methods mentioned below, declare de following namespac
 ````cs
 using Efferent.HL7.V2;
 ````
+
+For performance reasons, version 4 won't support .NET Standard anymore.
 
 ## Documentation
 
