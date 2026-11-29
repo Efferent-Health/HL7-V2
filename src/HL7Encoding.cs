@@ -74,41 +74,8 @@ namespace Efferent.HL7.V2
         public string AllDelimiters => "" + FieldDelimiter + ComponentDelimiter + RepeatDelimiter + (EscapeCharacter == (char)0 ? "" : EscapeCharacter.ToString()) + SubComponentDelimiter;
 
         private static readonly string[] _segmentDelimiters = { "\r\n", "\n\r", "\r", "\n" };
+
         private SearchValues<char> _charsThatMightNeedEncoding;
-
-        private SearchValues<char> CharsThatMightNeedEncoding()
-        {
-            if (_invalidChars)
-            {
-                _charsThatMightNeedEncoding = SearchValues.Create(new[] { '<', '\r', '\n', FieldDelimiter, ComponentDelimiter, RepeatDelimiter, EscapeCharacter, SubComponentDelimiter });
-                _invalidChars = false;
-            }
-            return _charsThatMightNeedEncoding;
-        }
-
-        /// <summary>
-        /// Appends <c>Encode(Decode(raw))</c> to the builder, which is what happens to every piece of text
-        /// when a message is parsed and serialized again. When the text has no escape sequences and
-        /// nothing that needs encoding (the usual case), it is copied as it is and nothing is allocated.
-        /// </summary>
-        /// <param name="sb">The builder to append to.</param>
-        /// <param name="raw">The raw (still encoded) text of one piece between delimiters.</param>
-        internal void AppendReencoded(StringBuilder sb, ReadOnlySpan<char> raw)
-        {
-            if (raw.Length == 0)
-                return;
-
-            if (raw.IndexOf(EscapeCharacter) < 0
-                && raw.IndexOfAny(CharsThatMightNeedEncoding()) < 0
-                && !raw.SequenceEqual(PresentButNull.AsSpan()))
-            {
-                sb.Append(raw);
-                return;
-            }
-
-            string text = raw.ToString();
-            sb.Append(Encode(text == PresentButNull ? null : Decode(text)));
-        }
 
         /// <summary>
         /// Evaluates and sets the delimiter characters based on the provided delimiter string.
@@ -156,7 +123,7 @@ namespace Efferent.HL7.V2
         /// </summary>
         /// <param name="val">The string value to encode.</param>
         /// <returns>The encoded string with special characters escaped.</returns>
-        public  string Encode(string val)
+        public string Encode(string val)
         {
             if (val == null)
                 return PresentButNull;
@@ -164,101 +131,11 @@ namespace Efferent.HL7.V2
             if (val.Length == 0)
                 return val;
 
-            // If there's nothing that needs encoding, just return the value as-is
             if (val.AsSpan().IndexOfAny(CharsThatMightNeedEncoding()) < 0)
                 return val;
 
-            var sb = new StringBuilder();
-
-            for (int i = 0; i < val.Length; i++)
-            {
-                char c = val[i];
-
-                bool continueEncoding = true;
-                if (c == '<')
-                {
-                    continueEncoding = false;
-                    // special case <B>
-                    if (val.Length >= i + 3 && val[i+1] == 'B' && val[i+2] == '>')
-                    {
-                        sb.Append(this.EscapeCharacter);
-                        sb.Append('H');
-                        sb.Append(this.EscapeCharacter);
-                        i += 2; // +1 in loop
-                    }
-                    // special case </B>
-                    else if (val.Length >= i + 4 && val[i + 1] == '/' && val[i + 2] == 'B' && val[i + 3] == '>')
-                    {
-                        sb.Append(this.EscapeCharacter);
-                        sb.Append('N');
-                        sb.Append(this.EscapeCharacter);
-                        i += 3; // +1 in loop
-                    }
-                    // special case <BR>
-                    else if (val.Length >= i + 4 && val[i + 1] == 'B' && val[i + 2] == 'R' && val[i + 3] == '>')
-                    {
-                        sb.Append(this.EscapeCharacter);
-                        sb.Append(".br");
-                        sb.Append(this.EscapeCharacter);
-                        i += 3; // +1 in loop
-                    }
-                    else
-                    {
-                        continueEncoding = true;
-                    }
-                }
-
-                if (continueEncoding)
-                {
-                    if (c == this.ComponentDelimiter)
-                    {
-                        sb.Append(this.EscapeCharacter);
-                        sb.Append('S');
-                        sb.Append(this.EscapeCharacter);
-                    }
-                    else if (c == this.EscapeCharacter)
-                    {
-                        sb.Append(this.EscapeCharacter);
-                        sb.Append('E');
-                        sb.Append(this.EscapeCharacter);
-                    }
-                    else if (c == this.FieldDelimiter)
-                    {
-                        sb.Append(this.EscapeCharacter);
-                        sb.Append('F');
-                        sb.Append(this.EscapeCharacter);
-                    }
-                    else if (c == this.RepeatDelimiter)
-                    {
-                        sb.Append(this.EscapeCharacter);
-                        sb.Append('R');
-                        sb.Append(this.EscapeCharacter);
-                    }
-                    else if (c == this.SubComponentDelimiter)
-                    {
-                        sb.Append(this.EscapeCharacter);
-                        sb.Append('T');
-                        sb.Append(this.EscapeCharacter);
-                    }
-                    else if (c == 10 || c == 13) // All other non-visible characters will be preserved
-                    {
-                        string v = string.Format(CultureInfo.InvariantCulture, "{0:X2}", (int)c);
-
-                        if ((v.Length % 2) != 0) // make number of digits even, this test would only be needed for values > 0xFF
-                            v = "0" + v;
-
-                        sb.Append(this.EscapeCharacter);
-                        sb.Append('X');
-                        sb.Append(v);
-                        sb.Append(this.EscapeCharacter);
-                    }
-                    else
-                    {
-                        sb.Append(c);
-                    }
-                }
-            }
-
+            var sb = new StringBuilder(val.Length + 8);
+            AppendEncoded(sb, val.AsSpan());
             return sb.ToString();
         }
 
@@ -272,106 +149,232 @@ namespace Efferent.HL7.V2
             if (string.IsNullOrEmpty(encodedValue))
                 return encodedValue;
 
-            // Most values have no escape sequences: one vectorized scan, and nothing else to do
             if (encodedValue.IndexOf(EscapeCharacter) < 0)
                 return encodedValue;
 
             if (string.IsNullOrWhiteSpace(encodedValue))
                 return encodedValue;
 
-            var result = new StringBuilder();
+            var result = new StringBuilder(encodedValue.Length);
+            DecodeSpan(encodedValue.AsSpan(), result);
+            return result.ToString();
+        }
 
-            for (int i = 0; i < encodedValue.Length; i++)
+        /// <summary>
+        /// Appends <c>Encode(Decode(raw))</c> to the builder, which is what happens to every piece of text
+        /// when a message is parsed and serialized again. When the text has no escape sequences and
+        /// nothing that needs encoding (the usual case), it is copied as it is and nothing is allocated.
+        /// </summary>
+        /// <param name="sb">The builder to append to.</param>
+        /// <param name="raw">The raw (still encoded) text of one piece between delimiters.</param>
+        public void AppendReencoded(StringBuilder sb, ReadOnlySpan<char> raw)
+        {
+            if (raw.Length == 0)
+                return;
+
+            if (raw.IndexOf(EscapeCharacter) < 0
+                && raw.IndexOfAny(CharsThatMightNeedEncoding()) < 0
+                && !raw.SequenceEqual(PresentButNull.AsSpan()))
             {
-                char c = encodedValue[i];
+                sb.Append(raw);
+                return;
+            }
 
-                if (c != this.EscapeCharacter)
+            if (raw.SequenceEqual(PresentButNull.AsSpan()))
+            {
+                sb.Append(PresentButNull);
+                return;
+            }
+
+            var decoded = new StringBuilder(raw.Length);
+            DecodeSpan(raw, decoded);
+            AppendEncoded(sb, decoded);
+        }
+
+        /// <summary>
+        /// Decodes a hexadecimal string (e.g. "0D0A") into its corresponding string value.
+        /// </summary>
+        /// <param name="hex">The hexadecimal string to decode.</param>
+        /// <returns>The decoded string, or an empty string if <paramref name="hex"/> is <c>null</c> or empty.</returns>
+        public static string DecodeHexString(string hex)
+        {
+            if (string.IsNullOrEmpty(hex))
+                return string.Empty;
+
+            var sb = new StringBuilder(hex.Length / 2);
+            AppendDecodedHex(hex.AsSpan(), sb);
+            return sb.ToString();
+        }
+
+        private SearchValues<char> CharsThatMightNeedEncoding()
+        {
+            if (_invalidChars)
+            {
+                _charsThatMightNeedEncoding = SearchValues.Create(new[] { '<', '\r', '\n', FieldDelimiter, ComponentDelimiter, RepeatDelimiter, EscapeCharacter, SubComponentDelimiter });
+                _invalidChars = false;
+            }
+            return _charsThatMightNeedEncoding;
+        }
+
+        private void AppendEncoded(StringBuilder sb, StringBuilder val)
+        {
+            if (val == null || val.Length == 0)
+                return;
+
+            foreach (ReadOnlyMemory<char> chunk in val.GetChunks())
+            {
+                AppendEncoded(sb, chunk.Span);
+            }
+        }
+
+        private void AppendEncoded(StringBuilder sb, ReadOnlySpan<char> val)
+        {
+            if (val.IsEmpty)
+                return;
+
+            if (val.IndexOfAny(CharsThatMightNeedEncoding()) < 0)
+            {
+                sb.Append(val);
+                return;
+            }
+
+            for (int i = 0; i < val.Length; i++)
+            {
+                char c = val[i];
+
+                if (c == '<')
+                {
+                    if (val.Length >= i + 3 && val[i + 1] == 'B' && val[i + 2] == '>')
+                    {
+                        sb.Append(this.EscapeCharacter).Append('H').Append(this.EscapeCharacter);
+                        i += 2;
+                        continue;
+                    }
+                    if (val.Length >= i + 4 && val[i + 1] == '/' && val[i + 2] == 'B' && val[i + 3] == '>')
+                    {
+                        sb.Append(this.EscapeCharacter).Append('N').Append(this.EscapeCharacter);
+                        i += 3;
+                        continue;
+                    }
+                    if (val.Length >= i + 4 && val[i + 1] == 'B' && val[i + 2] == 'R' && val[i + 3] == '>')
+                    {
+                        sb.Append(this.EscapeCharacter).Append(".br").Append(this.EscapeCharacter);
+                        i += 3;
+                        continue;
+                    }
+                }
+
+                if (c == this.ComponentDelimiter)
+                    sb.Append(this.EscapeCharacter).Append('S').Append(this.EscapeCharacter);
+                else if (c == this.EscapeCharacter)
+                    sb.Append(this.EscapeCharacter).Append('E').Append(this.EscapeCharacter);
+                else if (c == this.FieldDelimiter)
+                    sb.Append(this.EscapeCharacter).Append('F').Append(this.EscapeCharacter);
+                else if (c == this.RepeatDelimiter)
+                    sb.Append(this.EscapeCharacter).Append('R').Append(this.EscapeCharacter);
+                else if (c == this.SubComponentDelimiter)
+                    sb.Append(this.EscapeCharacter).Append('T').Append(this.EscapeCharacter);
+                else if (c == 10 || c == 13)
+                {
+                    sb.Append(this.EscapeCharacter)
+                      .Append('X')
+                      .Append(((int)c).ToString("X2", CultureInfo.InvariantCulture))
+                      .Append(this.EscapeCharacter);
+                }
+                else
+                {
+                    sb.Append(c);
+                }
+            }
+        }
+
+        private void DecodeSpan(ReadOnlySpan<char> span, StringBuilder result)
+        {
+            char esc = this.EscapeCharacter;
+
+            for (int i = 0; i < span.Length; i++)
+            {
+                char c = span[i];
+                if (c != esc)
                 {
                     result.Append(c);
                     continue;
                 }
 
-                i++;
-                int li = encodedValue.IndexOf(this.EscapeCharacter, i);
-
-                if (li == -1)
+                int searchStart = i + 1;
+                if (searchStart >= span.Length)
                 {
-                    // throw new HL7Exception("Invalid escape sequence in HL7 string");
-                    result.Append(this.EscapeCharacter);
+                    result.Append(esc);
+                    break;
+                }
 
-                    if (i<encodedValue.Length)
-                        result.Append(encodedValue[i]);
+                int relEnd = span.Slice(searchStart).IndexOf(esc);
+                if (relEnd < 0)
+                {
+                    result.Append(esc);
+                    result.Append(span[searchStart]);
+                    i = searchStart;
                     continue;
                 }
 
-                string seq = encodedValue.Substring(i, li-i);
-                i = li;
+                ReadOnlySpan<char> seq = span.Slice(searchStart, relEnd);
+                i = searchStart + relEnd;
 
-                if (seq.Length == 0)
+                if (seq.IsEmpty)
                     continue;
 
-                switch (seq)
-                {
-                    case "H": // Start higlighting
-                        result.Append("<B>");
-                        break;
-                    case "N": // normal text (end highlighting)
-                        result.Append("</B>");
-                        break;
-                    case "F": // field separator
-                        result.Append(this.FieldDelimiter);
-                        break;
-                    case "S": // component separator
-                        result.Append(this.ComponentDelimiter);
-                        break;
-                    case "T": // subcomponent separator
-                        result.Append(this.SubComponentDelimiter);
-                        break;
-                    case "R": // repetition separator
-                        result.Append(this.RepeatDelimiter);
-                        break;
-                    case "E": // escape character
-                        result.Append(this.EscapeCharacter);
-                        break;
-                    case ".br":
-                        result.Append("<BR>");
-                        break;
-                    default:
-                        if (seq[0]=='X')
-                            result.Append(DecodeHexString(seq.Substring(1)));
-                        else
-                            result.Append(seq);
-                        break;
-                }
+                if (seq.Equals("H", StringComparison.Ordinal))
+                    result.Append("<B>");
+                else if (seq.Equals("N", StringComparison.Ordinal))
+                    result.Append("</B>");
+                else if (seq.Equals("F", StringComparison.Ordinal))
+                    result.Append(this.FieldDelimiter);
+                else if (seq.Equals("S", StringComparison.Ordinal))
+                    result.Append(this.ComponentDelimiter);
+                else if (seq.Equals("T", StringComparison.Ordinal))
+                    result.Append(this.SubComponentDelimiter);
+                else if (seq.Equals("R", StringComparison.Ordinal))
+                    result.Append(this.RepeatDelimiter);
+                else if (seq.Equals("E", StringComparison.Ordinal))
+                    result.Append(esc);
+                else if (seq.Equals(".br", StringComparison.Ordinal))
+                    result.Append("<BR>");
+                else if (seq.Length > 1 && (seq[0] == 'X' || seq[0] == 'x'))
+                    AppendDecodedHex(seq.Slice(1), result);
+                else
+                    result.Append(seq);
             }
-
-            return result.ToString();
         }
 
-        /// <summary>
-        /// Decodes a hexadecimal string representation into its corresponding Unicode string.
-        /// </summary>
-        /// <param name="hex">A string containing hexadecimal digits representing encoded bytes.</param>
-        /// <returns>The decoded Unicode string.</returns>
-        public static string DecodeHexString(string hex)
+        private static void AppendDecodedHex(ReadOnlySpan<char> hex, StringBuilder result)
         {
-            int numberChars = hex.Length;
-            byte[] bytes = new byte[numberChars / 2];
+            if (hex.IsEmpty || (hex.Length & 1) != 0)
+                return;
 
-            for (int i = 0; i < numberChars; i += 2)
-                bytes[i / 2] = Convert.ToByte(hex.Substring(i, 2), 16);
+            int byteCount = hex.Length >> 1;
+            Span<byte> bytes = byteCount <= 128 ? stackalloc byte[byteCount] : new byte[byteCount];
 
-            string str;
+            for (int i = 0; i < byteCount; i++)
+            {
+                if (!byte.TryParse(hex.Slice(i * 2, 2), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out bytes[i]))
+                    return;
+            }
 
-            if (bytes.Length == 1)
-                // str = Encoding.ASCII.GetString(bytes);
-                str = char.ConvertFromUtf32(bytes[0]);
-            else if (bytes.Length == 2 && bytes[0] == 0)
-                str = char.ConvertFromUtf32(bytes[1]);
+            if (byteCount == 1)
+            {
+                result.Append(char.ConvertFromUtf32(bytes[0]));
+            }
+            else if (byteCount == 2 && bytes[0] == 0)
+            {
+                result.Append(char.ConvertFromUtf32(bytes[1]));
+            }
             else
-                str = Encoding.UTF8.GetString(bytes);
-
-            return str;
+            {
+                int charCount = System.Text.Encoding.UTF8.GetCharCount(bytes);
+                Span<char> chars = charCount <= 128 ? stackalloc char[charCount] : new char[charCount];
+                int written = System.Text.Encoding.UTF8.GetChars(bytes, chars);
+                result.Append(chars.Slice(0, written));
+            }
         }
     }
 }
