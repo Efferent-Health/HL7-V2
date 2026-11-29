@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Text;
@@ -8,7 +8,25 @@ namespace Efferent.HL7.V2
 {
     public class Segment : MessageElement
     {
-        internal FieldCollection FieldList { get; set; }
+        private FieldCollection _fieldList = new FieldCollection();
+
+        /// <summary>
+        /// The fields of this segment. Built from the segment's text on first use.
+        /// </summary>
+        internal FieldCollection FieldList
+        {
+            get
+            {
+                EnsureParsed();
+                return _fieldList;
+            }
+            set
+            {
+                EnsureParsed();
+                _fieldList = value;
+            }
+        }
+
         internal int SequenceNo { get; set; }
 
         /// <summary>
@@ -22,7 +40,6 @@ namespace Efferent.HL7.V2
         /// <param name="encoding">The HL7 encoding rules to use for this segment.</param>
         public Segment(HL7Encoding encoding)
         {
-            this.FieldList = new FieldCollection();
             this.Encoding = encoding;
         }
 
@@ -33,34 +50,54 @@ namespace Efferent.HL7.V2
         /// <param name="encoding">The HL7 encoding rules to use for this segment.</param>
         public Segment(string name, HL7Encoding encoding)
         {
-            this.FieldList = new FieldCollection();
             this.Name = name;
             this.Encoding = encoding;
         }
 
+        /// <summary>
+        /// Splits the segment into fields. Invoked lazily, the first time the fields are needed.
+        /// Each field is a slice of the segment's text, and is split further only when it is used.
+        /// </summary>
         protected override void ProcessValue()
         {
-            var allFields = _value.Split(this.Encoding.FieldDelimiter);
+            ReadOnlyMemory<char> memory = RawMemory;
+            ReadOnlySpan<char> span = memory.Span;
+            char fieldDelim = this.Encoding.FieldDelimiter;
 
-            for (int i = 1; i < allFields.Length; i++)
+            // Find the first field delimiter to skip the segment name (fields 0 is segment name)
+            int delimIdx = span.IndexOf(fieldDelim);
+            if (delimIdx == -1)
+                return; // no fields
+
+            int start = delimIdx + 1;
+            bool isMsh = this.Name == "MSH";
+
+            _fieldList.EnsureCapacity(_fieldList.Count + span.Slice(start).Count(fieldDelim) + 2);
+
+            while (true)
             {
-                string strField = allFields[i];
-                Field field = new Field(this.Encoding);
+                int nextDelim = span.Slice(start).IndexOf(fieldDelim);
 
-                if (Name == "MSH" && i == 1)
-                    field.IsDelimitersField = true; // special case
+                ReadOnlyMemory<char> part = nextDelim < 0
+                    ? memory.Slice(start)
+                    : memory.Slice(start, nextDelim);
 
-                field.Value = strField;
-                this.FieldList.Add(field);
+                // For MSH the first field after the segment name is MSH.2 (the delimiters field, a special case)
+                bool isDelimitersField = isMsh && _fieldList.Count == 0;
+
+                _fieldList.Add(new Field(part, this.Encoding, isDelimitersField));
+
+                if (nextDelim < 0)
+                    break;
+
+                start += nextDelim + 1;
             }
 
-            if (this.Name == "MSH")
+            if (isMsh)
             {
-                var field1 = new Field(this.Encoding);
-                field1.IsDelimitersField = true;
-                field1.Value = this.Encoding.FieldDelimiter.ToString();
+                var field1 = new Field(this.Encoding.FieldDelimiter.ToString().AsMemory(), this.Encoding, true);
 
-                this.FieldList.Insert(0, field1);
+                _fieldList.Insert(0, field1);
             }
         }
 
@@ -183,10 +220,24 @@ namespace Efferent.HL7.V2
         /// <param name="strMessage">The <see cref="StringBuilder"/> to write the serialized segment to.</param>
         public void SerializeSegment(StringBuilder strMessage)
         {
-            using (var writer = new StringWriter(strMessage))
+            strMessage.Append(this.Name);
+
+            FieldCollection fields = this.FieldList;
+
+            if (fields.Count > 0)
+                strMessage.Append(Encoding.FieldDelimiter);
+
+            int startField = this.Name == "MSH" ? 1 : 0;
+
+            for (int i = startField; i < fields.Count; i++)
             {
-                this.SerializeSegmentAsync(writer).GetAwaiter().GetResult();
+                if (i > startField)
+                    strMessage.Append(Encoding.FieldDelimiter);
+
+                fields[i].AppendTo(strMessage);
             }
+
+            strMessage.Append(Encoding.SegmentDelimiter);
         }
 
         /// <summary>
@@ -195,44 +246,19 @@ namespace Efferent.HL7.V2
         /// <param name="writer">The <see cref="TextWriter"/> to write the serialized segment to.</param>
         /// <returns>A task representing the asynchronous serialization operation.</returns>
         public async Task SerializeSegmentAsync(TextWriter writer)
-        {        
-            await writer.WriteAsync(this.Name);
+        {
+            var sb = new StringBuilder();
+            this.SerializeSegment(sb);
+            await writer.WriteAsync(sb).ConfigureAwait(false);
+        }
 
-            if (this.FieldList.Count > 0)
-                await writer.WriteAsync(Encoding.FieldDelimiter);
-
-            int startField = this.Name == "MSH" ? 1 : 0;
-
-            for (int i = startField; i < this.FieldList.Count; i++)
-            {
-                if (i > startField)
-                    await writer.WriteAsync(Encoding.FieldDelimiter);
-
-                var field = this.FieldList[i];
-
-                if (field.IsDelimitersField)
-                {
-                    await writer.WriteAsync(field.UndecodedValue);
-                    continue;
-                }
-
-                if (field.HasRepetitions)
-                {
-                    for (int j = 0; j < field.RepetitionList.Count; j++)
-                    {
-                        if (j > 0)
-                            await writer.WriteAsync(Encoding.RepeatDelimiter);
-
-                        await field.RepetitionList[j].SerializeFieldAsync(writer);
-                    }
-                }
-                else
-                {
-                    await field.SerializeFieldAsync(writer);
-                }
-            }
-
-            await writer.WriteAsync(Encoding.SegmentDelimiter);
+        /// <summary>
+        /// Forces every lazily created child to be built.
+        /// </summary>
+        internal void ParseAll()
+        {
+            foreach (Field field in FieldList)
+                field?.ParseAll();
         }
     }
 }

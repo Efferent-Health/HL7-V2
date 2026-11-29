@@ -21,7 +21,7 @@ Each benchmark suite defines two jobs:
 - **Local** — runs against the local source tree
 
 This is controlled by the `HL7V2Version` MSBuild property in `Benchmarks.csproj`:
-- When `HL7V2Version` is set (e.g. `/p:HL7V2Version=3.7.2`), the project references the specified NuGet package.
+- When `HL7V2Version` is set (e.g. `/p:HL7V2Version=3.8.1`), the project references the specified NuGet package.
 - When it is not set (the default for the Local job), the project references the local source directly via `ProjectReference`.
 
 ## What is being measured

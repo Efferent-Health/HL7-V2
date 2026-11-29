@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Text;
@@ -9,84 +9,165 @@ namespace Efferent.HL7.V2
     public class Field : MessageElement
     {
         private List<Field> _RepetitionList;
+        private ComponentCollection _componentList;
+        private bool _isComponentized = false;
+        private bool _hasRepetitions = false;
 
-        internal ComponentCollection ComponentList { get; set; }
+        /// <summary>
+        /// The components of this field. Built on first use.
+        /// </summary>
+        internal ComponentCollection ComponentList
+        {
+            get
+            {
+                EnsureParsed();
+                return _componentList ??= new ComponentCollection();
+            }
+            set
+            {
+                EnsureParsed();
+                _componentList = value;
+            }
+        }
 
-        public bool IsComponentized { get; set; } = false;
-        public bool HasRepetitions { get; set; } = false;
+        public bool IsComponentized
+        {
+            get
+            {
+                EnsureParsed();
+                return _isComponentized;
+            }
+            set
+            {
+                EnsureParsed();
+                _isComponentized = value;
+            }
+        }
+
+        public bool HasRepetitions
+        {
+            get
+            {
+                EnsureParsed();
+                return _hasRepetitions;
+            }
+            set
+            {
+                EnsureParsed();
+                _hasRepetitions = value;
+            }
+        }
+
         public bool IsDelimitersField { get; set; } = false;
 
         internal List<Field> RepetitionList
         {
             get
             {
-                if (_RepetitionList == null)
-                    _RepetitionList = [];
-                    
-                return _RepetitionList;
+                EnsureParsed();
+                return _RepetitionList ??= new List<Field>();
             }
             set
             {
+                EnsureParsed();
                 _RepetitionList = value;
             }
         }
 
+        /// <summary>
+        /// Splits the field into repetitions or components. Invoked lazily, the first time
+        /// the field's structure is needed. The pieces are slices of the field's own text.
+        /// </summary>
         protected override void ProcessValue()
         {
             if (this.IsDelimitersField)  // Special case for the delimiters fields (MSH)
             {
-                var subcomponent = new SubComponent(_value, this.Encoding);
+                var subcomponent = new SubComponent(this.RawValue, this.Encoding);
 
-                this.ComponentList.Clear();
+                ComponentCollection delimiterComponents = _componentList ??= new ComponentCollection();
+                delimiterComponents.Clear();
                 Component component = new Component(this.Encoding, true);
 
                 component.SubComponentList.Add(subcomponent);
 
-                this.ComponentList.Add(component);
+                delimiterComponents.Add(component);
                 return;
             }
 
-            this.HasRepetitions = _value.Contains(this.Encoding.RepeatDelimiter.ToString());
+            ReadOnlyMemory<char> memory = RawMemory;
+            ReadOnlySpan<char> span = memory.Span;
+            char repeatDelim = this.Encoding.RepeatDelimiter;
+            char componentDelim = this.Encoding.ComponentDelimiter;
 
-            if (this.HasRepetitions)
+            _hasRepetitions = span.IndexOf(repeatDelim) >= 0;
+
+            if (_hasRepetitions)
             {
-                var individualFields = _value.Split(this.Encoding.RepeatDelimiter);
-                _RepetitionList = new List<Field>(individualFields.Length);
-                
-                for (int index = 0; index < individualFields.Length; index++)
+                var repetitions = new List<Field>();
+                _RepetitionList = repetitions;
+                int start = 0;
+
+                while (true)
                 {
-                    Field field = new Field(individualFields[index], this.Encoding);
-                    _RepetitionList.Add(field);
+                    int nextDelim = span.Slice(start).IndexOf(repeatDelim);
+
+                    ReadOnlyMemory<char> part = nextDelim < 0
+                        ? memory.Slice(start)
+                        : memory.Slice(start, nextDelim);
+
+                    repetitions.Add(new Field(part, this.Encoding, false));
+
+                    if (nextDelim < 0)
+                        break;
+
+                    start += nextDelim + 1;
                 }
             }
             else
             {
-                var allComponents = _value.Split(this.Encoding.ComponentDelimiter);
+                var components = new ComponentCollection();
+                _componentList = components;
+                int start = 0;
 
-                this.ComponentList = new ComponentCollection(allComponents.Length);
-
-                foreach (string strComponent in allComponents)
+                while (true)
                 {
-                    Component component = new Component(this.Encoding);
-                    component.Value = strComponent;
-                    this.ComponentList.Add(component);
+                    int nextDelim = span.Slice(start).IndexOf(componentDelim);
+
+                    ReadOnlyMemory<char> part = nextDelim < 0
+                        ? memory.Slice(start)
+                        : memory.Slice(start, nextDelim);
+
+                    components.Add(new Component(part, this.Encoding));
+
+                    if (nextDelim < 0)
+                        break;
+
+                    start += nextDelim + 1;
                 }
 
-                this.IsComponentized = this.ComponentList.Count > 1;
+                _isComponentized = components.Count > 1;
             }
         }
 
         public Field(HL7Encoding encoding)
         {
-            this.ComponentList = [];
             this.Encoding = encoding;
         }
 
         public Field(string value, HL7Encoding encoding)
         {
-            this.ComponentList = [];
             this.Encoding = encoding;
             this.Value = value;
+        }
+
+        /// <summary>
+        /// Initializes a field over a slice of the original message (no copy).
+        /// </summary>
+        internal Field(ReadOnlyMemory<char> raw, HL7Encoding encoding, bool isDelimitersField)
+        {
+            this.Encoding = encoding;
+            this.IsDelimitersField = isDelimitersField;
+            this.SetRaw(raw);
         }
 
         /// <summary>
@@ -191,10 +272,12 @@ namespace Efferent.HL7.V2
         {
             try
             {
-                for (var eachComponent = ComponentList.Count - 1; eachComponent >= 0; eachComponent--)
+                ComponentCollection components = ComponentList;
+
+                for (var eachComponent = components.Count - 1; eachComponent >= 0; eachComponent--)
                 {
-                    if (ComponentList[eachComponent].Value == "")
-                        ComponentList.Remove(ComponentList[eachComponent]);
+                    if (components[eachComponent].Value == "")
+                        components.Remove(components[eachComponent]);
                     else
                         break;
                 }
@@ -206,7 +289,7 @@ namespace Efferent.HL7.V2
                 throw new HL7Exception("Error removing trailing components - " + ex.Message, ex);
             }
         }
-        
+
         /// <summary>
         /// Adds a field to the list of repeating fields.
         /// </summary>
@@ -214,15 +297,12 @@ namespace Efferent.HL7.V2
         /// <exception cref="HL7Exception">
         /// Thrown when the field is not marked as having repetitions (HasRepetitions must be true).
         /// </exception>
-        public void AddRepeatingField(Field field) 
+        public void AddRepeatingField(Field field)
         {
-            if (!this.HasRepetitions) 
+            if (!this.HasRepetitions)
                 throw new HL7Exception("Repeating field must have repetitions (HasRepetitions = true)");
 
-            if (_RepetitionList == null) 
-                _RepetitionList = []; 
-
-            _RepetitionList.Add(field);
+            RepetitionList.Add(field);
         }
 
         /// <summary>
@@ -231,10 +311,7 @@ namespace Efferent.HL7.V2
         /// <param name="strMessage">A StringBuilder to write the serialized field into.</param>
         public void SerializeField(StringBuilder strMessage)
         {
-            using (var writer = new StringWriter(strMessage))
-            {
-                this.SerializeFieldAsync(writer).GetAwaiter().GetResult();
-            }
+            this.AppendComponents(strMessage);
         }
 
         /// <summary>
@@ -244,33 +321,116 @@ namespace Efferent.HL7.V2
         /// <returns>A task representing the asynchronous serialization operation.</returns>
         public async Task SerializeFieldAsync(TextWriter writer)
         {
-            if (this.ComponentList.Count > 0)
+            var sb = new StringBuilder();
+            this.AppendComponents(sb);
+            await writer.WriteAsync(sb).ConfigureAwait(false);
+        }
+
+        /// <summary>
+        /// Serializes the components of this field (the repetitions are handled by the caller).
+        /// </summary>
+        private void AppendComponents(StringBuilder sb)
+        {
+            ComponentCollection components = this.ComponentList;
+
+            if (components.Count > 0)
             {
                 int indexCom = 0;
 
-                foreach (Component com in this.ComponentList)
+                foreach (Component com in components)
                 {
                     indexCom++;
 
-                    if (com.SubComponentList.Count > 0)
-                    {
-                        for (int i = 0; i < com.SubComponentList.Count; i++)
-                        {
-                            if (i > 0)
-                                await writer.WriteAsync(Encoding.SubComponentDelimiter);
-                            await writer.WriteAsync(Encoding.Encode(com.SubComponentList[i].Value));
-                        }
-                    }
-                    else
-                        await writer.WriteAsync(Encoding.Encode(com.Value));
+                    com.AppendTo(sb, this.Encoding);
 
-                    if (indexCom < this.ComponentList.Count)
-                        await writer.WriteAsync(Encoding.ComponentDelimiter);
+                    if (indexCom < components.Count)
+                        sb.Append(this.Encoding.ComponentDelimiter);
                 }
             }
             else
             {
-                await writer.WriteAsync(Encoding.Encode(this.Value));
+                sb.Append(this.Encoding.Encode(this.Value));
+            }
+        }
+
+        /// <summary>
+        /// Serializes this field the way a segment needs it: delimiter fields are written as they are,
+        /// repetitions are joined with the repetition delimiter, and fields that were never split
+        /// are written straight from their raw text.
+        /// </summary>
+        internal void AppendTo(StringBuilder sb)
+        {
+            if (this.IsDelimitersField)
+            {
+                sb.Append(this.UndecodedValue);
+                return;
+            }
+
+            if (this.IsUnparsed)
+            {
+                this.AppendRawReencoded(sb);
+                return;
+            }
+
+            if (this.HasRepetitions)
+            {
+                List<Field> repetitions = this.RepetitionList;
+
+                for (int j = 0; j < repetitions.Count; j++)
+                {
+                    if (j > 0)
+                        sb.Append(this.Encoding.RepeatDelimiter);
+
+                    repetitions[j].AppendComponents(sb);
+                }
+            }
+            else
+            {
+                this.AppendComponents(sb);
+            }
+        }
+
+        /// <summary>
+        /// Writes an unparsed field by walking its raw text once. Every piece between delimiters
+        /// is decoded and re-encoded (as parsing and serializing would do); the delimiters are copied.
+        /// </summary>
+        private void AppendRawReencoded(StringBuilder sb)
+        {
+            HL7Encoding enc = this.Encoding;
+            ReadOnlySpan<char> span = RawMemory.Span;
+            char repeatDelim = enc.RepeatDelimiter;
+            char componentDelim = enc.ComponentDelimiter;
+            char subComponentDelim = enc.SubComponentDelimiter;
+            int start = 0;
+
+            while (true)
+            {
+                int idx = span.Slice(start).IndexOfAny(repeatDelim, componentDelim, subComponentDelim);
+
+                if (idx < 0)
+                {
+                    enc.AppendReencoded(sb, span.Slice(start));
+                    return;
+                }
+
+                enc.AppendReencoded(sb, span.Slice(start, idx));
+                sb.Append(span[start + idx]);
+                start += idx + 1;
+            }
+        }
+
+        /// <summary>
+        /// Forces every lazily created child to be built.
+        /// </summary>
+        internal void ParseAll()
+        {
+            foreach (Component component in ComponentList)
+                component?.ParseAll();
+
+            if (HasRepetitions)
+            {
+                foreach (Field repetition in RepetitionList)
+                    repetition.ParseAll();
             }
         }
     }
