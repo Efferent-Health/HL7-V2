@@ -934,7 +934,7 @@ namespace Efferent.HL7.V2
                     {
                         if (i == 1 && MessageHelper.TryParseFieldRef(allComponents[i].AsSpan(), out _, out _))
                             isValid = true;
-                        else if (i > 1 && MessageHelper.OtherRegex().IsMatch(allComponents[i]))
+                        else if (i > 1 && MessageHelper.TryParse1To999(allComponents[i].AsSpan(), out _))
                             isValid = true;
                         else
                             return false;

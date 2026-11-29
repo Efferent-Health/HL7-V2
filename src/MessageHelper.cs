@@ -12,8 +12,27 @@ namespace Efferent.HL7.V2
     /// </summary>
     public static partial class MessageHelper
     {
-        [GeneratedRegex(@"^[1-9]([0-9]{1,2})?$")]
-        internal static partial Regex OtherRegex();
+        internal static bool TryParse1To999(ReadOnlySpan<char> s, out int value)
+        {
+            value = 0;
+            if (s.Length is < 1 or > 3)
+                return false;
+
+            if (s[0] is < '1' or > '9')
+                return false;
+
+            int acc = s[0] - '0';
+            for (int i = 1; i < s.Length; i++)
+            {
+                char c = s[i];
+                if (c is < '0' or > '9')
+                    return false;
+                acc = acc * 10 + (c - '0');
+            }
+
+            value = acc;
+            return true;
+        }
 
         [GeneratedRegex(@"^\s*((?:18|19|20)[0-9]{2})(?:(1[0-2]|0[1-9])(?:(3[0-1]|[1-2][0-9]|0[1-9])(?:([0-1][0-9]|2[0-3])(?:([0-5][0-9])(?:([0-5][0-9](?:\.[0-9]{1,4})?)?)?)?)?)?)?(?:([+-][0-1][0-9]|[+-]2[0-3])([0-5][0-9]))?\s*$", RegexOptions.Singleline)]
         private static partial Regex ParseDateTimeRegex();
