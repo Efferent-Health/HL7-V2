@@ -12,8 +12,12 @@ namespace Efferent.HL7.V2
     /// </summary>
     public static partial class MessageHelper
     {
-        [GeneratedRegex(@"^([A-Z][A-Z][A-Z1-9])([\(\[]([0-9]+)[\)\]]){0,1}$")]
-        internal static partial Regex SegmentRegex();
+        [GeneratedRegex(@"^[1-9]([0-9]{1,2})?$")]
+        internal static partial Regex OtherRegex();
+
+        [GeneratedRegex(@"^\s*((?:18|19|20)[0-9]{2})(?:(1[0-2]|0[1-9])(?:(3[0-1]|[1-2][0-9]|0[1-9])(?:([0-1][0-9]|2[0-3])(?:([0-5][0-9])(?:([0-5][0-9](?:\.[0-9]{1,4})?)?)?)?)?)?)?(?:([+-][0-1][0-9]|[+-]2[0-3])([0-5][0-9]))?\s*$", RegexOptions.Singleline)]
+        private static partial Regex ParseDateTimeRegex();
+
 
         internal static bool TryParseFieldRef(ReadOnlySpan<char> s, out int fieldIndex, out int? repIndex)
         {
@@ -56,11 +60,49 @@ namespace Efferent.HL7.V2
             return true;
         }
 
-        [GeneratedRegex(@"^[1-9]([0-9]{1,2})?$")]
-        internal static partial Regex OtherRegex();
+        internal static bool TryParseSegmentRef(ReadOnlySpan<char> s, out ReadOnlySpan<char> segCode, out int? repIndex)
+        {
+            segCode = default;
+            repIndex = null;
 
-        [GeneratedRegex(@"^\s*((?:18|19|20)[0-9]{2})(?:(1[0-2]|0[1-9])(?:(3[0-1]|[1-2][0-9]|0[1-9])(?:([0-1][0-9]|2[0-3])(?:([0-5][0-9])(?:([0-5][0-9](?:\.[0-9]{1,4})?)?)?)?)?)?)?(?:([+-][0-1][0-9]|[+-]2[0-3])([0-5][0-9]))?\s*$", RegexOptions.Singleline)]
-        private static partial Regex ParseDateTimeRegex();
+            if (s.Length < 3)
+                return false;
+
+            char c0 = s[0], c1 = s[1], c2 = s[2];
+            bool validPrefix =
+                c0 is >= 'A' and <= 'Z' &&
+                c1 is >= 'A' and <= 'Z' &&
+                (c2 is >= 'A' and <= 'Z' || c2 is >= '1' and <= '9');
+
+            if (!validPrefix)
+                return false;
+
+            segCode = s[..3];
+
+            if (s.Length == 3)
+                return true;
+
+            int i = 3;
+            char open = s[i];
+            if (open is not ('(' or '['))
+                return false;
+
+            char close = open == '(' ? ')' : ']';
+            i++;
+
+            int repStart = i;
+            while (i < s.Length && char.IsAsciiDigit(s[i]))
+                i++;
+
+            if (i == repStart || i != s.Length - 1 || s[i] != close)
+                return false;
+
+            if (!int.TryParse(s[repStart..i], out int rep))
+                return false;
+
+            repIndex = rep;
+            return true;
+        }
 
         /// <summary>
         /// Splits a string into a list of substrings based on the specified string delimiter.

@@ -228,17 +228,14 @@ namespace Efferent.HL7.V2
 
             if (isValid)
             {
-                var matches = MessageHelper.SegmentRegex().Matches(allComponents[0]);
-
-                if (matches.Count < 1)
+                if (!MessageHelper.TryParseSegmentRef(allComponents[0].AsSpan(), out ReadOnlySpan<char> segCode, out int? repIndex))
                     throw new HL7Exception("Request format is not valid: " + strValueFormat);
 
-                segmentName = matches[0].Groups[1].Value;
+                segmentName = segCode.ToString();
 
-                if (matches[0].Length > 3)
+                if (repIndex.HasValue)
                 {
-                    if (Int32.TryParse(matches[0].Groups[3].Value, out segmentOccurrence))
-                        segmentOccurrence--;
+                    segmentOccurrence = repIndex.Value - 1;
                 }
 
                 if (SegmentList.ContainsKey(segmentName))
@@ -816,7 +813,7 @@ namespace Efferent.HL7.V2
                             continue;
 
                         string segmentName = strSegment.Substring(0, 3);
-                        bool isValidSegmentName = MessageHelper.SegmentRegex().IsMatch(segmentName);
+                        bool isValidSegmentName = MessageHelper.TryParseSegmentRef(segmentName.AsSpan(), out _, out _);
 
                         if (!isValidSegmentName)
                             throw new HL7Exception("Invalid segment name found: " + strSegment, HL7Exception.BadMessage);
@@ -931,7 +928,7 @@ namespace Efferent.HL7.V2
 
             if (allComponents.Length > 0)
             {
-                if (MessageHelper.SegmentRegex().IsMatch(allComponents[0]))
+                if (MessageHelper.TryParseSegmentRef(allComponents[0].AsSpan(), out _, out _))
                 {
                     for (int i = 1; i < allComponents.Length; i++)
                     {
