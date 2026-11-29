@@ -1,4 +1,5 @@
 using System;
+using System.Buffers;
 using System.Globalization;
 using System.Linq;
 using System.Text;
@@ -73,16 +74,40 @@ namespace Efferent.HL7.V2
         public string AllDelimiters => "" + FieldDelimiter + ComponentDelimiter + RepeatDelimiter + (EscapeCharacter == (char)0 ? "" : EscapeCharacter.ToString()) + SubComponentDelimiter;
 
         private static readonly string[] _segmentDelimiters = { "\r\n", "\n\r", "\r", "\n" };
-        private char[] _charsThatMightNeedEncoding;
+        private SearchValues<char> _charsThatMightNeedEncoding;
 
-        private char[] CharsThatMightNeedEncoding()
+        private SearchValues<char> CharsThatMightNeedEncoding()
         {
             if (_invalidChars)
             {
-                _charsThatMightNeedEncoding = new[] { '<', '\r', '\n', FieldDelimiter, ComponentDelimiter, RepeatDelimiter, EscapeCharacter, SubComponentDelimiter };
+                _charsThatMightNeedEncoding = SearchValues.Create(new[] { '<', '\r', '\n', FieldDelimiter, ComponentDelimiter, RepeatDelimiter, EscapeCharacter, SubComponentDelimiter });
                 _invalidChars = false;
             }
             return _charsThatMightNeedEncoding;
+        }
+
+        /// <summary>
+        /// Appends <c>Encode(Decode(raw))</c> to the builder, which is what happens to every piece of text
+        /// when a message is parsed and serialized again. When the text has no escape sequences and
+        /// nothing that needs encoding (the usual case), it is copied as it is and nothing is allocated.
+        /// </summary>
+        /// <param name="sb">The builder to append to.</param>
+        /// <param name="raw">The raw (still encoded) text of one piece between delimiters.</param>
+        internal void AppendReencoded(StringBuilder sb, ReadOnlySpan<char> raw)
+        {
+            if (raw.Length == 0)
+                return;
+
+            if (raw.IndexOf(EscapeCharacter) < 0
+                && raw.IndexOfAny(CharsThatMightNeedEncoding()) < 0
+                && !raw.SequenceEqual(PresentButNull.AsSpan()))
+            {
+                sb.Append(raw);
+                return;
+            }
+
+            string text = raw.ToString();
+            sb.Append(Encode(text == PresentButNull ? null : Decode(text)));
         }
 
         /// <summary>
@@ -140,7 +165,7 @@ namespace Efferent.HL7.V2
                 return val;
 
             // If there's nothing that needs encoding, just return the value as-is
-            if (val.IndexOfAny(CharsThatMightNeedEncoding()) < 0)
+            if (val.AsSpan().IndexOfAny(CharsThatMightNeedEncoding()) < 0)
                 return val;
 
             var sb = new StringBuilder();
@@ -244,14 +269,15 @@ namespace Efferent.HL7.V2
         /// <returns>The decoded string with escape sequences replaced by their corresponding characters.</returns>
         public string Decode(string encodedValue)
         {
-            if (string.IsNullOrWhiteSpace(encodedValue))
+            if (string.IsNullOrEmpty(encodedValue))
                 return encodedValue;
 
-            if (!encodedValue.Contains(EscapeCharacter))
-            {
-                // no need to decode, just return as is
+            // Most values have no escape sequences: one vectorized scan, and nothing else to do
+            if (encodedValue.IndexOf(EscapeCharacter) < 0)
                 return encodedValue;
-            }
+
+            if (string.IsNullOrWhiteSpace(encodedValue))
+                return encodedValue;
 
             var result = new StringBuilder();
 

@@ -1,4 +1,5 @@
 ﻿using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -9,7 +10,7 @@ namespace Efferent.HL7.V2
 {
     public class Message
     {
-        private List<string> allSegments = null;
+        private List<ReadOnlyMemory<char>> allSegments = null;
         internal Dictionary<string, List<Segment>> SegmentList { get; set; } = new Dictionary<string, List<Segment>>();
 
         public string HL7Message { get; set; }
@@ -63,6 +64,27 @@ namespace Efferent.HL7.V2
         /// <returns>boolean</returns>
         public bool ParseMessage(bool bypassValidation = false)
         {
+            return this.ParseMessage(bypassValidation, false);
+        }
+
+        /// <summary>
+        /// Parse the HL7 message in text format
+        /// </summary>
+        /// <param name="bypassValidation">To parse the message without any validation.</param>
+        /// <param name="verifyRoundTrip">
+        /// When true, the parsed message is serialized again and compared with the original text, and the
+        /// result of the comparison is returned. This costs about as much as the parse itself, and it forces
+        /// every field of the message to be examined. When false (the default of the other overload),
+        /// the method returns true as soon as the message has been parsed.
+        /// </param>
+        /// <remarks>Do not use for new messages or messages with added segemnts</remarks>
+        /// <exception cref="HL7Exception">Error when parsing the message</exception>
+        /// <returns>
+        /// True when the message was parsed (and, if <paramref name="verifyRoundTrip"/> is true,
+        /// serializing it again gives back the original text).
+        /// </returns>
+        public bool ParseMessage(bool bypassValidation, bool verifyRoundTrip)
+        {
             bool isParsed = false;
             bool isValid;
 
@@ -87,48 +109,66 @@ namespace Efferent.HL7.V2
                 try
                 {
                     if (this.allSegments == null || this.allSegments.Count <= 0)
-                        this.allSegments = MessageHelper.SplitMessage(HL7Message);
+                        this.allSegments = MessageHelper.SplitMessageMemory(HL7Message);
 
                     int segSeqNo = 0;
 
-                    foreach (string strSegment in this.allSegments)
+                    // Segments are slices of the message text; their fields are only created when used
+                    foreach (ReadOnlyMemory<char> segmentText in this.allSegments)
                     {
-                        if (string.IsNullOrWhiteSpace(strSegment))
+                        ReadOnlySpan<char> span = segmentText.Span;
+
+                        if (span.IsWhiteSpace())
                             continue;
 
                         Segment newSegment = new Segment(this.Encoding)
                         {
-                            Name = strSegment.Substring(0, 3),
-                            Value = strSegment,
+                            Name = MessageHelper.GetSegmentName(span.Slice(0, 3)),
                             SequenceNo = segSeqNo++
                         };
+
+                        newSegment.SetRaw(segmentText);
 
                         this.AddNewSegment(newSegment);
                     }
 
                     this.SegmentCount = segSeqNo;
 
-                    string strSerializedMessage;
-
-                    try
+                    if (verifyRoundTrip)
                     {
-                        strSerializedMessage = this.SerializeMessage(false);
-                    }
-                    catch (HL7Exception ex)
-                    {
-                        throw new HL7Exception("Failed to serialize parsed message with error - " + ex.Message, HL7Exception.ParsingError, ex);
-                    }
+                        string strSerializedMessage;
 
-                    if (!string.IsNullOrEmpty(strSerializedMessage))
-                    {
-                        this.Encoding.EvaluateSegmentDelimiter(this.HL7Message);
+                        try
+                        {
+                            strSerializedMessage = this.SerializeMessage(false);
+                        }
+                        catch (HL7Exception ex)
+                        {
+                            throw new HL7Exception("Failed to serialize parsed message with error - " + ex.Message, HL7Exception.ParsingError, ex);
+                        }
 
-                        if (this.Equals(strSerializedMessage))
-                            isParsed = true;
+                        if (!string.IsNullOrEmpty(strSerializedMessage))
+                        {
+                            this.Encoding.EvaluateSegmentDelimiter(this.HL7Message);
+
+                            if (this.Equals(strSerializedMessage))
+                                isParsed = true;
+                        }
+                        else
+                        {
+                            throw new HL7Exception("Unable to serialize to original message - ", HL7Exception.ParsingError);
+                        }
                     }
                     else
                     {
-                        throw new HL7Exception("Unable to serialize to original message - ", HL7Exception.ParsingError);
+                        if (segSeqNo == 0)
+                            throw new HL7Exception("Unable to serialize to original message - ", HL7Exception.ParsingError);
+
+                        // The validation (which was skipped when bypassing it) is what detects the segment delimiter
+                        if (bypassValidation)
+                            this.Encoding.EvaluateSegmentDelimiter(this.HL7Message);
+
+                        isParsed = true;
                     }
                 }
                 catch (Exception ex)
@@ -141,6 +181,23 @@ namespace Efferent.HL7.V2
         }
 
         /// <summary>
+        /// Forces every segment, field, component and sub-component of the message to be created now.
+        /// </summary>
+        /// <remarks>
+        /// Parsing is lazy: the parts of the message that are read are created on first use. A message that is
+        /// only read from a single thread does not need this. Call it once after parsing if the same message
+        /// will be read from several threads at the same time, because creating parts on first use is not thread safe.
+        /// </remarks>
+        public void ForceFullParse()
+        {
+            foreach (List<Segment> segments in SegmentList.Values)
+            {
+                foreach (Segment segment in segments)
+                    segment.ParseAll();
+            }
+        }
+
+        /// <summary>
         /// Serialize the message in text format
         /// </summary>
         /// <param name="validate">Validate the message before serializing</param>
@@ -149,14 +206,31 @@ namespace Efferent.HL7.V2
         /// <returns>string with HL7 message</returns>
         public string SerializeMessage(bool validate = false)
         {
-            var strMessage = new StringBuilder();
-            
-            using (var writer = new StringWriter(strMessage))
-            {
-                this.SerializeMessageAsync(writer).GetAwaiter().GetResult();
-            }
+            var strMessage = new StringBuilder(this.HL7Message?.Length ?? 256);
+
+            this.AppendSerializedMessage(strMessage);
 
             return strMessage.ToString();
+        }
+
+        /// <summary>
+        /// Writes all the segments, in order, into the string builder.
+        /// </summary>
+        private void AppendSerializedMessage(StringBuilder strMessage)
+        {
+            List<Segment> _segListOrdered = getAllSegmentsInOrder();
+
+            try
+            {
+                foreach (var seg in _segListOrdered)
+                {
+                    seg.SerializeSegment(strMessage);
+                }
+            }
+            catch (Exception ex)
+            {
+                throw new HL7Exception("Failed to serialize the message with error - " + ex.Message, HL7Exception.SerializationError, ex);
+            }
         }
 
         /// <summary>
@@ -185,19 +259,15 @@ namespace Efferent.HL7.V2
             if (validate && !this.validateMessage())
                 throw new HL7Exception("Failed to validate the updated message", HL7Exception.BadMessage);
 
-            List<Segment> _segListOrdered = getAllSegmentsInOrder();
+            // The message is built in memory (no per-segment awaits), then handed to the writer in one go
+            var strMessage = new StringBuilder(this.HL7Message?.Length ?? 256);
+
+            this.AppendSerializedMessage(strMessage);
 
             try
             {
-                foreach (var seg in _segListOrdered)
-                {
-                    await seg.SerializeSegmentAsync(streamWriter);
-                }
-
-                // _segListOrdered.ForEach(seg => seg.SerializeSegment(strMessage));
-                // return strMessage.ToString();
-
-                await streamWriter.FlushAsync();
+                await streamWriter.WriteAsync(strMessage).ConfigureAwait(false);
+                await streamWriter.FlushAsync().ConfigureAwait(false);
             }
             catch (Exception ex)
             {
@@ -213,99 +283,128 @@ namespace Efferent.HL7.V2
         /// <returns>Value of specified field/component/subcomponent</returns>
         public string GetValue(string strValueFormat)
         {
-            string segmentName;
-            int segmentOccurrence = 0;
-            int componentIndex;
+            // The query is read in place: no Split, no intermediate strings
+            Span<int> starts = stackalloc int[4];
+            Span<int> lengths = stackalloc int[4];
+
+            if (!TryParseQuery(strValueFormat, starts, lengths, out int comCount))
+                throw new HL7Exception("Request format is not valid: " + strValueFormat);
+
+            ReadOnlySpan<char> query = strValueFormat.AsSpan();
+
+            if (!MessageHelper.TryParseSegmentRef(query.Slice(starts[0], lengths[0]), out ReadOnlySpan<char> segCode, out int repIndex))
+                throw new HL7Exception("Request format is not valid: " + strValueFormat);
+
+            int segmentOccurrence = repIndex > 0 ? repIndex - 1 : 0;
+            string segmentName = MessageHelper.GetSegmentName(segCode);
+
+            if (!SegmentList.TryGetValue(segmentName, out List<Segment> segmentsWithName))
+                throw new HL7Exception("Segment name not available: " + strValueFormat);
+
+            var segment = segmentsWithName[segmentOccurrence];
             string strValue = string.Empty;
 
-            var allComponents = strValueFormat.Split(_queryDelimiter);
-            int comCount = allComponents.Length;
-            bool isValid = validateValueFormat(allComponents);
-
-            if (isValid)
+            if (comCount == 4)
             {
-                if (!MessageHelper.TryParseSegmentRef(allComponents[0].AsSpan(), out ReadOnlySpan<char> segCode, out int repIndex))
-                    throw new HL7Exception("Request format is not valid: " + strValueFormat);
-
-                segmentName = segCode.ToString();
-
-                if (repIndex > 0)
+                if (MessageHelper.TryParse1To999(query.Slice(starts[2], lengths[2]), out int componentIndex)
+                    && MessageHelper.TryParse1To999(query.Slice(starts[3], lengths[3]), out int subComponentIndex))
                 {
-                    segmentOccurrence = repIndex - 1;
-                }
-
-                if (SegmentList.TryGetValue(segmentName, out var segments))
-                {
-                    var segment = segments[segmentOccurrence];
-
-                    if (comCount == 4)
+                    try
                     {
-                        if (Int32.TryParse(allComponents[2], out componentIndex))
-                        {
-                            if (Int32.TryParse(allComponents[3], out int subComponentIndex))
-                            {
-                                try
-                                {
-                                    var field = getField(segment, allComponents[1]);
-                                    strValue = field.ComponentList[componentIndex - 1].SubComponentList[subComponentIndex - 1].Value;
-                                }
-                                catch (Exception ex)
-                                {
-                                    throw new HL7Exception("SubComponent not available - " + strValueFormat + " Error: " + ex.Message, ex);
-                                }
-                            }
-                        }
+                        var field = getField(segment, query.Slice(starts[1], lengths[1]));
+                        strValue = field.ComponentList[componentIndex - 1].SubComponentList[subComponentIndex - 1].Value;
                     }
-                    else if (comCount == 3)
+                    catch (Exception ex)
                     {
-                        if (Int32.TryParse(allComponents[2], out componentIndex))
-                        {
-                            try
-                            {
-                                var field = getField(segment, allComponents[1]);
-                                strValue = field.ComponentList[componentIndex - 1].Value;
-                            }
-                            catch (Exception ex)
-                            {
-                                throw new HL7Exception("Component not available - " + strValueFormat + " Error: " + ex.Message, ex);
-                            }
-                        }
-                    }
-                    else if (comCount == 2)
-                    {
-                        try
-                        {
-                            var field = getField(segment, allComponents[1]);
-                            strValue = field.Value;
-                        }
-                        catch (Exception ex)
-                        {
-                            throw new HL7Exception("Field not available - " + strValueFormat + " Error: " + ex.Message, ex);
-                        }
-                    }
-                    else
-                    {
-                        try
-                        {
-                            strValue = segment.Value;
-                        }
-                        catch (Exception ex)
-                        {
-                            throw new HL7Exception("Segment value not available - " + strValueFormat + " Error: " + ex.Message, ex);
-                        }
+                        throw new HL7Exception("SubComponent not available - " + strValueFormat + " Error: " + ex.Message, ex);
                     }
                 }
-                else
+            }
+            else if (comCount == 3)
+            {
+                if (MessageHelper.TryParse1To999(query.Slice(starts[2], lengths[2]), out int componentIndex))
                 {
-                    throw new HL7Exception("Segment name not available: " + strValueFormat);
+                    try
+                    {
+                        var field = getField(segment, query.Slice(starts[1], lengths[1]));
+                        strValue = field.ComponentList[componentIndex - 1].Value;
+                    }
+                    catch (Exception ex)
+                    {
+                        throw new HL7Exception("Component not available - " + strValueFormat + " Error: " + ex.Message, ex);
+                    }
+                }
+            }
+            else if (comCount == 2)
+            {
+                try
+                {
+                    var field = getField(segment, query.Slice(starts[1], lengths[1]));
+                    strValue = field.Value;
+                }
+                catch (Exception ex)
+                {
+                    throw new HL7Exception("Field not available - " + strValueFormat + " Error: " + ex.Message, ex);
                 }
             }
             else
             {
-                throw new HL7Exception("Request format is not valid: " + strValueFormat);
+                try
+                {
+                    strValue = segment.Value;
+                }
+                catch (Exception ex)
+                {
+                    throw new HL7Exception("Segment value not available - " + strValueFormat + " Error: " + ex.Message, ex);
+                }
             }
 
             return this.Encoding.Decode(strValue);
+        }
+
+        /// <summary>
+        /// Validates a value query such as PID.5.2 and records where its first four parts are,
+        /// without allocating. Does the same checks as <see cref="validateValueFormat"/>.
+        /// </summary>
+        /// <param name="query">The query text.</param>
+        /// <param name="starts">Receives the start of each of the first four parts.</param>
+        /// <param name="lengths">Receives the length of each of the first four parts.</param>
+        /// <param name="count">Receives the number of parts in the query.</param>
+        /// <returns>True when the query is valid.</returns>
+        private static bool TryParseQuery(string query, Span<int> starts, Span<int> lengths, out int count)
+        {
+            count = 0;
+            int start = 0;
+
+            for (int i = 0; i <= query.Length; i++)
+            {
+                if (i < query.Length && query[i] != '.')
+                    continue;
+
+                ReadOnlySpan<char> part = query.AsSpan(start, i - start);
+                bool isPartValid;
+
+                if (count == 0)
+                    isPartValid = MessageHelper.TryParseSegmentRef(part, out _, out _);
+                else if (count == 1)
+                    isPartValid = MessageHelper.TryParseFieldRef(part, out _, out _);
+                else
+                    isPartValid = MessageHelper.TryParse1To999(part, out _);
+
+                if (!isPartValid)
+                    return false;
+
+                if (count < starts.Length)
+                {
+                    starts[count] = start;
+                    lengths[count] = part.Length;
+                }
+
+                count++;
+                start = i + 1;
+            }
+
+            return count >= 2;
         }
 
         /// <summary>
@@ -562,10 +661,13 @@ namespace Efferent.HL7.V2
             {
                 newSegment.SequenceNo = SegmentCount++;
 
-                if (!SegmentList.ContainsKey(newSegment.Name))
-                    SegmentList[newSegment.Name] = new List<Segment>();
+                if (!SegmentList.TryGetValue(newSegment.Name, out List<Segment> segmentsWithName))
+                {
+                    segmentsWithName = new List<Segment>();
+                    SegmentList[newSegment.Name] = segmentsWithName;
+                }
 
-                SegmentList[newSegment.Name].Add(newSegment);
+                segmentsWithName.Add(newSegment);
                 return true;
             }
             catch (Exception ex)
@@ -619,7 +721,19 @@ namespace Efferent.HL7.V2
         /// <returns>A list of segments matching the specified name.</returns>
         public List<Segment> Segments(string segmentName)
         {
-            return getAllSegmentsInOrder().FindAll(o=> o.Name.Equals(segmentName, StringComparison.Ordinal));
+            if (segmentName == null || !SegmentList.TryGetValue(segmentName, out List<Segment> segmentsWithName))
+                return new List<Segment>();
+
+            var result = new List<Segment>(segmentsWithName);
+
+            // The segments of one name are normally already in message order; only sort when they are not
+            for (int i = 1; i < result.Count; i++)
+            {
+                if (result[i].SequenceNo < result[i - 1].SequenceNo)
+                    return result.OrderBy(o => o.SequenceNo).ToList();
+            }
+
+            return result;
         }
 
         /// <summary>
@@ -630,7 +744,21 @@ namespace Efferent.HL7.V2
         /// <exception cref="InvalidOperationException">Thrown if no segment with the specified name exists.</exception>
         public Segment DefaultSegment(string segmentName)
         {
-            return getAllSegmentsInOrder().First(o => o.Name.Equals(segmentName, StringComparison.Ordinal));
+            Segment first = null;
+
+            if (segmentName != null && SegmentList.TryGetValue(segmentName, out List<Segment> segmentsWithName))
+            {
+                foreach (Segment candidate in segmentsWithName)
+                {
+                    if (first == null || candidate.SequenceNo < first.SequenceNo)
+                        first = candidate;
+                }
+            }
+
+            if (first == null)
+                throw new InvalidOperationException("Sequence contains no matching element");
+
+            return first;
         }
 
         /// <summary>
@@ -728,10 +856,10 @@ namespace Efferent.HL7.V2
         /// <param name="segment">The segment object to search in/param>
         /// <param name="index">The index of the field within the segment/param>
         /// <returns>A Field object</returns>
-        private static Field getField(Segment segment, string index)
+        private static Field getField(Segment segment, ReadOnlySpan<char> index)
         {
             int repetition = 0;
-            if (!MessageHelper.TryParseFieldRef(index.AsSpan(), out int fieldIndex, out int repIndex))
+            if (!MessageHelper.TryParseFieldRef(index, out int fieldIndex, out int repIndex))
                 throw new HL7Exception("Invalid field index");
 
             fieldIndex--;
@@ -755,9 +883,9 @@ namespace Efferent.HL7.V2
         /// <param name="segment">The segment object to search in/param>
         /// <param name="index">The index of the field within the segment/param>
         /// <returns>A boolean indicating whether the field has repetitions</returns>
-        private static int getFieldRepetitions(Segment segment, string index)
+        private static int getFieldRepetitions(Segment segment, ReadOnlySpan<char> index)
         {
-            if (!MessageHelper.TryParseFieldRef(index.AsSpan(), out int fieldIndex, out int repIndex))
+            if (!MessageHelper.TryParseFieldRef(index, out int fieldIndex, out int repIndex))
                 return 0;
 
             fieldIndex--;
@@ -790,50 +918,56 @@ namespace Efferent.HL7.V2
                         throw new HL7Exception("MSH segment not found at the beginning of the message", HL7Exception.BadMessage);
 
                     this.Encoding.EvaluateSegmentDelimiter(this.HL7Message);
-                    this.allSegments = MessageHelper.SplitMessage(HL7Message);
 
-                    this.HL7Message = string.Join(this.Encoding.SegmentDelimiter, allSegments) + this.Encoding.SegmentDelimiter;
+                    // Segments are slices of the message; the message is rewritten once, with one delimiter between them
+                    this.allSegments = MessageHelper.SplitMessageMemory(HL7Message);
+                    this.NormalizeSegments();
 
-                    string _fieldDelimiters_Message = this.allSegments[0].Substring(3, 8 - 3);
+                    string _fieldDelimiters_Message = this.allSegments[0].Slice(3, 8 - 3).ToString();
                     this.Encoding.EvaluateDelimiters(_fieldDelimiters_Message);
                     this.DecomposeMultibyteHexSequences();
 
                     // Check Segment Name & 4th character of each segment
                     char fourthCharMSH = HL7Message[3];
 
-                    foreach (string strSegment in this.allSegments)
+                    foreach (ReadOnlyMemory<char> segmentText in this.allSegments)
                     {
-                        if (string.IsNullOrWhiteSpace(strSegment))
+                        ReadOnlySpan<char> strSegment = segmentText.Span;
+
+                        if (strSegment.IsWhiteSpace())
                             continue;
 
-                        string segmentName = strSegment.Substring(0, 3);
-                        bool isValidSegmentName = MessageHelper.TryParseSegmentRef(segmentName.AsSpan(), out _, out _);
+                        ReadOnlySpan<char> segmentName = strSegment.Slice(0, 3);
+                        bool isValidSegmentName = MessageHelper.TryParseSegmentRef(segmentName, out _, out _);
 
                         if (!isValidSegmentName)
-                            throw new HL7Exception("Invalid segment name found: " + strSegment, HL7Exception.BadMessage);
+                            throw new HL7Exception("Invalid segment name found: " + strSegment.ToString(), HL7Exception.BadMessage);
 
                         if (strSegment.Length > 3 && fourthCharMSH != strSegment[3])
-                            throw new HL7Exception("Invalid segment found: " + strSegment, HL7Exception.BadMessage);
+                            throw new HL7Exception("Invalid segment found: " + strSegment.ToString(), HL7Exception.BadMessage);
                     }
 
+                    ReadOnlySpan<char> msh = this.allSegments[0].Span;
+
                     // Count field separators, MSH.12 is required so there should be at least 11 field separators in MSH
-                    int countFieldSepInMSH = this.allSegments[0].Count(f => f == Encoding.FieldDelimiter);
+                    int countFieldSepInMSH = msh.Count(Encoding.FieldDelimiter);
 
                     if (countFieldSepInMSH < 11)
                         throw new HL7Exception("MSH segment doesn't contain all the required fields", HL7Exception.BadMessage);
 
-                    // Find Message Version
-                    var MSHFields = this.allSegments[0].Split(Encoding.FieldDelimiter);
+                    // With at least 11 separators the MSH has at least 12 pieces. Only the pieces that are needed
+                    // are copied out of it (the old code split the whole segment into strings).
+                    char fieldDelimiter = Encoding.FieldDelimiter;
 
-                    if (MSHFields.Length >= 12)
-                        this.Version = this.Encoding.Decode(MSHFields[11]).Split(Encoding.ComponentDelimiter)[0];
-                    else
-                        throw new HL7Exception("HL7 version not found in the MSH segment", HL7Exception.RequiredFieldMissing);
+                    // Find Message Version
+                    string versionText = this.Encoding.Decode(NthPiece(msh, fieldDelimiter, 11).ToString());
+                    int firstComponentEnd = versionText.IndexOf(this.Encoding.ComponentDelimiter);
+                    this.Version = firstComponentEnd < 0 ? versionText : versionText.Substring(0, firstComponentEnd);
 
                     // Find Message Type & Trigger Event
                     try
                     {
-                        string MSH_9 = this.Encoding.Decode(MSHFields[8]);
+                        string MSH_9 = this.Encoding.Decode(NthPiece(msh, fieldDelimiter, 8).ToString());
 
                         if (!string.IsNullOrEmpty(MSH_9))
                         {
@@ -860,7 +994,7 @@ namespace Efferent.HL7.V2
 
                     try
                     {
-                        this.MessageControlID = this.Encoding.Decode(MSHFields[9]);
+                        this.MessageControlID = this.Encoding.Decode(NthPiece(msh, fieldDelimiter, 9).ToString());
 
                         if (string.IsNullOrEmpty(this.MessageControlID))
                             throw new HL7Exception("MSH.10 - Message Control ID not found", HL7Exception.RequiredFieldMissing);
@@ -872,7 +1006,7 @@ namespace Efferent.HL7.V2
 
                     try
                     {
-                        this.ProcessingID = this.Encoding.Decode(MSHFields[10]);
+                        this.ProcessingID = this.Encoding.Decode(NthPiece(msh, fieldDelimiter, 10).ToString());
 
                         if (string.IsNullOrEmpty(this.ProcessingID))
                             throw new HL7Exception("MSH.11 - Processing ID not found", HL7Exception.RequiredFieldMissing);
@@ -894,20 +1028,110 @@ namespace Efferent.HL7.V2
         }
 
         /// <summary>
+        /// Returns the piece of the text that sits between the delimiters, counting from zero.
+        /// Returns an empty span when the text has fewer pieces.
+        /// </summary>
+        private static ReadOnlySpan<char> NthPiece(ReadOnlySpan<char> text, char delimiter, int index)
+        {
+            for (int i = 0; i < index; i++)
+            {
+                int position = text.IndexOf(delimiter);
+
+                if (position < 0)
+                    return ReadOnlySpan<char>.Empty;
+
+                text = text.Slice(position + 1);
+            }
+
+            int end = text.IndexOf(delimiter);
+
+            return end < 0 ? text : text.Slice(0, end);
+        }
+
+        /// <summary>
+        /// Rewrites HL7Message so that it holds the (non-empty) segments, each one followed by the segment
+        /// delimiter, and points allSegments at the new text. The text is copied once, into a single string.
+        /// </summary>
+        private void NormalizeSegments()
+        {
+            string delimiter = this.Encoding.SegmentDelimiter;
+            List<ReadOnlyMemory<char>> segments = this.allSegments;
+            int totalLength = 0;
+
+            foreach (ReadOnlyMemory<char> segment in segments)
+                totalLength += segment.Length + delimiter.Length;
+
+            string normalized = string.Create(totalLength, (segments, delimiter), static (destination, state) =>
+            {
+                int position = 0;
+
+                foreach (ReadOnlyMemory<char> segment in state.segments)
+                {
+                    segment.Span.CopyTo(destination.Slice(position));
+                    position += segment.Length;
+
+                    state.delimiter.AsSpan().CopyTo(destination.Slice(position));
+                    position += state.delimiter.Length;
+                }
+            });
+
+            ReadOnlyMemory<char> memory = normalized.AsMemory();
+            int offset = 0;
+
+            for (int i = 0; i < segments.Count; i++)
+            {
+                int length = segments[i].Length;
+                segments[i] = memory.Slice(offset, length);
+                offset += length + delimiter.Length;
+            }
+
+            this.HL7Message = normalized;
+        }
+
+        /// <summary>
         /// Get all segments in order as they appear in original message. This the usual order: IN1|1 IN2|1 IN1|2 IN2|2
         /// </summary>
         /// <returns>A list of segments in the proper order</returns>
         private List<Segment> getAllSegmentsInOrder()
         {
-            List<Segment> _list = new List<Segment>();
+            int count = 0;
 
-            foreach (string segName in SegmentList.Keys)
+            foreach (List<Segment> segmentsWithName in SegmentList.Values)
+                count += segmentsWithName.Count;
+
+            // The sequence numbers are normally 0..count-1, each used once: put every segment in its place directly
+            var ordered = new Segment[count];
+            bool isDirectlyOrderable = true;
+
+            foreach (List<Segment> segmentsWithName in SegmentList.Values)
             {
-                foreach (Segment seg in SegmentList[segName])
+                foreach (Segment seg in segmentsWithName)
                 {
-                    _list.Add(seg);
+                    int sequence = seg.SequenceNo;
+
+                    if ((uint)sequence < (uint)count && ordered[sequence] == null)
+                    {
+                        ordered[sequence] = seg;
+                    }
+                    else
+                    {
+                        isDirectlyOrderable = false;
+                        break;
+                    }
                 }
+
+                if (!isDirectlyOrderable)
+                    break;
             }
+
+            if (isDirectlyOrderable)
+                return new List<Segment>(ordered);
+
+            // Unusual numbering (for example after removing segments): keep the original stable ordering
+            List<Segment> _list = new List<Segment>(count);
+
+            foreach (List<Segment> segmentsWithName in SegmentList.Values)
+                _list.AddRange(segmentsWithName);
 
             return _list.OrderBy(o => o.SequenceNo).ToList();
         }
@@ -966,7 +1190,7 @@ namespace Efferent.HL7.V2
                     if (message[i][j] == esc && j + 1 < message[i].Length && message[i][j + 1] == 'X')
                     {
                         int k = j + 2;
-                        while (k < message[i].Length && IsHexDigit(message[i][k]))
+                        while (k < message[i].Length && message[i][k] is >= '0' and <= '9' or >= 'A' and <= 'F' or >= 'a' and <= 'f')
                             k++;
 
                         if (k < message[i].Length && message[i][k] == esc && k > j + 2)
@@ -1009,11 +1233,6 @@ namespace Efferent.HL7.V2
             return hasChanged;
         }
 
-        private static bool IsHexDigit(char c)
-        {
-            return c is >= '0' and <= '9' or >= 'A' and <= 'F' or >= 'a' and <= 'f';
-        }
-
         /// <summary>
         /// Decomposes multi-byte hexadecimal CR/LF escape sequences to the same one-byte escape form used during serialization.
         /// </summary>
@@ -1022,11 +1241,49 @@ namespace Efferent.HL7.V2
             if (this.Encoding.EscapeCharacter == (char)0 || this.allSegments == null || this.allSegments.Count == 0)
                 return;
 
-            if (DecodeHexaSequences(this.allSegments, decomposeMultibyteLineBreaks: true))
-                this.HL7Message = string.Join(this.Encoding.SegmentDelimiter, allSegments) + this.Encoding.SegmentDelimiter;
+            // DecodeHexaSequences operates on IList<string> and modifies the entries in place,
+            // so copy the ReadOnlyMemory<char> segments into strings, decode them, then rebuild
+            // both HL7Message and allSegments from the decoded text.
+            List<string> segments = new List<string>(this.allSegments.Count);
+            foreach (ReadOnlyMemory<char> segment in this.allSegments)
+                segments.Add(segment.ToString());
+
+            bool changed = DecodeHexaSequences(segments, decomposeMultibyteLineBreaks: true);
+            if (changed)
+            {
+                string delimiter = this.Encoding.SegmentDelimiter;
+                int totalLength = 0;
+                foreach (string segment in segments)
+                    totalLength += segment.Length + delimiter.Length;
+
+                string normalized = string.Create(totalLength, (segments, delimiter), static (destination, state) =>
+                {
+                    int position = 0;
+
+                    foreach (string segment in state.segments)
+                    {
+                        segment.AsSpan().CopyTo(destination.Slice(position));
+                        position += segment.Length;
+
+                        state.delimiter.AsSpan().CopyTo(destination.Slice(position));
+                        position += state.delimiter.Length;
+                    }
+                });
+
+                ReadOnlyMemory<char> memory = normalized.AsMemory();
+                int offset = 0;
+                for (int i = 0; i < segments.Count; i++)
+                {
+                    int length = segments[i].Length;
+                    this.allSegments[i] = memory.Slice(offset, length);
+                    offset += length + delimiter.Length;
+                }
+
+                this.HL7Message = normalized;
+            }
         }
 
-        private string DecomposeMultibyteHexSequence(string matchValue, string hexValue)
+       private string DecomposeMultibyteHexSequence(string matchValue, string hexValue)
         {
             if (hexValue.Length <= 2 || hexValue.Length % 2 != 0 || !ContainsEncodedLineBreak(hexValue))
                 return matchValue;

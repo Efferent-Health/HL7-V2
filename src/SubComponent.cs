@@ -1,4 +1,6 @@
-﻿namespace Efferent.HL7.V2
+using System;
+
+namespace Efferent.HL7.V2
 {
     /// <summary>
     /// Represents the smallest data unit in an HL7 message, specifically a subcomponent within a component.
@@ -17,8 +19,16 @@
         }
 
         /// <summary>
-        /// Processes or transforms the subcomponent's value when it is assigned.
-        /// This method is overridden to implement any specific processing logic for the subcomponent.
+        /// Initializes a subcomponent over a slice of the original message (no copy).
+        /// </summary>
+        internal SubComponent(ReadOnlyMemory<char> raw, HL7Encoding encoding)
+        {
+            this.Encoding = encoding;
+            this.SetRaw(raw);
+        }
+
+        /// <summary>
+        /// Sub-components have no children, so there is nothing to process.
         /// </summary>
         protected override void ProcessValue()
         {

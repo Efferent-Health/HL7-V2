@@ -58,8 +58,30 @@ namespace Efferent.HL7.V2
         /// <returns>A list of segment strings extracted from the message, excluding empty or whitespace-only segments.</returns>
         public static List<string> SplitMessage(string message)
         {
-            var list = new List<string>();
-            var span = message.AsSpan();
+            List<ReadOnlyMemory<char>> segments = SplitMessageMemory(message);
+            var list = new List<string>(segments.Count);
+
+            foreach (ReadOnlyMemory<char> segment in segments)
+                list.Add(segment.ToString());
+
+            return list;
+        }
+
+        /// <summary>
+        /// Splits an HL7 message into its segments without copying any text: every segment
+        /// is a slice of <paramref name="message"/>. Empty and whitespace-only segments are excluded.
+        /// </summary>
+        /// <param name="message">The HL7 message string to split.</param>
+        /// <returns>The segments, as slices of the message.</returns>
+        internal static List<ReadOnlyMemory<char>> SplitMessageMemory(string message)
+        {
+            var list = new List<ReadOnlyMemory<char>>(16);
+
+            if (message == null)
+                return list;
+
+            ReadOnlyMemory<char> memory = message.AsMemory();
+            ReadOnlySpan<char> span = memory.Span;
             int start = 0;
 
             while (start <= span.Length)
@@ -67,18 +89,11 @@ namespace Efferent.HL7.V2
                 // Find the next segment delimiter
                 int delimIdx = IndexOfAnySegmentDelimiter(span, start);
 
-                string segment;
-                if (delimIdx == -1)
-                {
-                    // Last segment (or empty if start == span.Length)
-                    segment = (start < span.Length) ? span.Slice(start).ToString() : string.Empty;
-                }
-                else
-                {
-                    segment = span.Slice(start, delimIdx - start).ToString();
-                }
+                ReadOnlyMemory<char> segment = delimIdx == -1
+                    ? memory.Slice(start)   // Last segment (or empty if start == span.Length)
+                    : memory.Slice(start, delimIdx - start);
 
-                if (!string.IsNullOrWhiteSpace(segment))
+                if (!segment.Span.IsWhiteSpace())
                     list.Add(segment);
 
                 if (delimIdx == -1)
@@ -90,6 +105,43 @@ namespace Efferent.HL7.V2
             }
 
             return list;
+        }
+
+        /// <summary>
+        /// Returns the segment name as a string, using a shared instance for the common segment names
+        /// so that parsing does not allocate a new 3-character string for every segment.
+        /// </summary>
+        internal static string GetSegmentName(ReadOnlySpan<char> name)
+        {
+            return name switch
+            {
+                "MSH" => "MSH",
+                "PID" => "PID",
+                "PV1" => "PV1",
+                "PV2" => "PV2",
+                "EVN" => "EVN",
+                "NK1" => "NK1",
+                "OBR" => "OBR",
+                "OBX" => "OBX",
+                "ORC" => "ORC",
+                "NTE" => "NTE",
+                "DG1" => "DG1",
+                "IN1" => "IN1",
+                "IN2" => "IN2",
+                "AL1" => "AL1",
+                "MSA" => "MSA",
+                "ERR" => "ERR",
+                "SPM" => "SPM",
+                "SCH" => "SCH",
+                "TXA" => "TXA",
+                "RXA" => "RXA",
+                "RXE" => "RXE",
+                "RXO" => "RXO",
+                "RXR" => "RXR",
+                "PR1" => "PR1",
+                "GT1" => "GT1",
+                _ => name.ToString()
+            };
         }
 
         /// <summary>
@@ -235,13 +287,8 @@ namespace Efferent.HL7.V2
         /// </summary>
         private static int IndexOfAnySegmentDelimiter(ReadOnlySpan<char> span, int start)
         {
-            for (int i = start; i < span.Length; i++)
-            {
-                char c = span[i];
-                if (c == '\r' || c == '\n')
-                    return i;
-            }
-            return -1;
+            int relative = span.Slice(start).IndexOfAny('\r', '\n');
+            return relative < 0 ? -1 : start + relative;
         }
 
         /// <summary>

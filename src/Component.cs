@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Text;
 
 namespace Efferent.HL7.V2
 {
@@ -9,17 +10,43 @@ namespace Efferent.HL7.V2
     /// </summary>
     public class Component : MessageElement
     {
+        private List<SubComponent> _subComponentList;
+        private bool _isSubComponentized = false;
+        private readonly bool isDelimiter = false;
+
         /// <summary>
-        /// Internal list of subcomponents for this component.
+        /// Internal list of subcomponents for this component. Built on first use.
         /// </summary>
-        internal List<SubComponent> SubComponentList { get; set; }
+        internal List<SubComponent> SubComponentList
+        {
+            get
+            {
+                EnsureParsed();
+                return _subComponentList ??= new List<SubComponent>();
+            }
+            set
+            {
+                EnsureParsed();
+                _subComponentList = value;
+            }
+        }
 
         /// <summary>
         /// True when this component contains multiple subcomponents.
         /// </summary>
-        public bool IsSubComponentized { get; set; } = false;
-
-        private bool isDelimiter = false;
+        public bool IsSubComponentized
+        {
+            get
+            {
+                EnsureParsed();
+                return _isSubComponentized;
+            }
+            set
+            {
+                EnsureParsed();
+                _isSubComponentized = value;
+            }
+        }
 
         /// <summary>
         /// Initializes a new instance of the <see cref="Component"/> class.
@@ -31,7 +58,6 @@ namespace Efferent.HL7.V2
         public Component(HL7Encoding encoding, bool isDelimiter = false)
         {
             this.isDelimiter = isDelimiter;
-            this.SubComponentList = new List<SubComponent>();
             this.Encoding = encoding;
         }
 
@@ -43,59 +69,59 @@ namespace Efferent.HL7.V2
         /// <param name="encoding">The HL7 encoding instance describing delimiters.</param>
         public Component(string pValue, HL7Encoding encoding)
         {
-            this.SubComponentList = new List<SubComponent>();
             this.Encoding = encoding;
             this.Value = pValue;
+        }
+
+        /// <summary>
+        /// Initializes a component over a slice of the original message (no copy).
+        /// </summary>
+        internal Component(ReadOnlyMemory<char> raw, HL7Encoding encoding)
+        {
+            this.Encoding = encoding;
+            this.SetRaw(raw);
         }
 
         /// <summary>
         /// Parse the component's current value into SubComponent objects using the
         /// encoding's SubComponentDelimiter. If the instance was created as a delimiter
         /// token, the whole value is treated as a single subcomponent.
+        /// Invoked lazily, the first time the subcomponents are needed.
         /// </summary>
         protected override void ProcessValue()
         {
             if (this.isDelimiter)
             {
                 SubComponent subComponent = new SubComponent(this.Value, this.Encoding);
-                SubComponentList.Add(subComponent);
+                (_subComponentList ??= new List<SubComponent>()).Add(subComponent);
                 return;
             }
 
-            var valueSpan = _value.AsSpan();
+            ReadOnlyMemory<char> memory = RawMemory;
+            ReadOnlySpan<char> span = memory.Span;
             char subCompDelim = this.Encoding.SubComponentDelimiter;
             int start = 0;
-            bool hasMultiple = false;
 
-            SubComponentList.Clear();
+            List<SubComponent> list = _subComponentList ??= new List<SubComponent>();
+            list.Clear();
 
-            while (start <= valueSpan.Length)
+            while (true)
             {
-                int nextDelim = valueSpan.Slice(start).IndexOf(subCompDelim);
+                int nextDelim = span.Slice(start).IndexOf(subCompDelim);
 
-                string strSubComponent;
-                if (nextDelim == -1)
-                {
-                    strSubComponent = (start < valueSpan.Length) ? valueSpan.Slice(start).ToString() : string.Empty;
-                }
-                else
-                {
-                    strSubComponent = valueSpan.Slice(start, nextDelim).ToString();
-                }
+                ReadOnlyMemory<char> part = nextDelim < 0
+                    ? memory.Slice(start)
+                    : memory.Slice(start, nextDelim);
 
-                SubComponent subComponent = new SubComponent(strSubComponent, this.Encoding);
-                SubComponentList.Add(subComponent);
+                list.Add(new SubComponent(part, this.Encoding));
 
-                if (nextDelim == -1)
+                if (nextDelim < 0)
                     break;
 
-                if (!hasMultiple && SubComponentList.Count > 1)
-                    hasMultiple = true;
-
-                start = start + nextDelim + 1;
+                start += nextDelim + 1;
             }
 
-            this.IsSubComponentized = hasMultiple || SubComponentList.Count > 1;
+            _isSubComponentized = list.Count > 1;
         }
 
         /// <summary>
@@ -125,6 +151,61 @@ namespace Efferent.HL7.V2
         public List<SubComponent> SubComponents()
         {
             return SubComponentList;
+        }
+
+        /// <summary>
+        /// Appends the serialized (encoded) form of this component.
+        /// While the component has not been split yet, it is written straight from its raw text
+        /// without creating any child objects.
+        /// </summary>
+        internal void AppendTo(StringBuilder sb, HL7Encoding enc)
+        {
+            if (IsUnparsed && !this.isDelimiter)
+            {
+                ReadOnlySpan<char> span = RawMemory.Span;
+                char delim = enc.SubComponentDelimiter;
+                int start = 0;
+
+                while (true)
+                {
+                    int idx = span.Slice(start).IndexOf(delim);
+
+                    if (idx < 0)
+                    {
+                        enc.AppendReencoded(sb, span.Slice(start));
+                        return;
+                    }
+
+                    enc.AppendReencoded(sb, span.Slice(start, idx));
+                    sb.Append(delim);
+                    start += idx + 1;
+                }
+            }
+
+            List<SubComponent> subs = SubComponentList;
+
+            if (subs.Count > 0)
+            {
+                for (int i = 0; i < subs.Count; i++)
+                {
+                    if (i > 0)
+                        sb.Append(enc.SubComponentDelimiter);
+
+                    sb.Append(enc.Encode(subs[i].Value));
+                }
+            }
+            else
+            {
+                sb.Append(enc.Encode(this.Value));
+            }
+        }
+
+        /// <summary>
+        /// Forces every lazily created child to be built.
+        /// </summary>
+        internal void ParseAll()
+        {
+            _ = SubComponentList;
         }
     }
 }
