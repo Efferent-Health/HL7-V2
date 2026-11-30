@@ -8,6 +8,8 @@
         "**/npm-debug.log": true,
         "**/bin": true,
         "**/obj": true,
+        "benchmarks-baseline/": true,
+        "benchmarks-local/": true
     },
     "git.confirmSync": false,
     "editor.renderWhitespace": "all",

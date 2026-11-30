@@ -17,12 +17,11 @@ dotnet run -c Release -- --filter '*ParseMessage*'
 
 Each benchmark suite defines two jobs:
 
-- **NuGet 3.7.2** (baseline) — runs against the published NuGet package
+- **NuGet** (baseline) — runs against the published NuGet package
 - **Local** — runs against the local source tree
 
-This is controlled by the `HL7V2Version` MSBuild property in `Benchmarks.csproj`:
-- When `HL7V2Version` is set (e.g. `/p:HL7V2Version=3.8.1`), the project references the specified NuGet package.
-- When it is not set (the default for the Local job), the project references the local source directly via `ProjectReference`.
+This is controlled by the nuget package version in in `Benchmarks.csproj`:
+
 
 ## What is being measured
 

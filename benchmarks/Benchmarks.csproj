@@ -13,10 +13,10 @@
 
     <ItemGroup>
         <PackageReference Include="BenchmarkDotNet" Version="0.15.8" />
-        <PackageReference Include="HL7-V2" Version="$(HL7V2Version)" Condition="'$(HL7V2Version)' != ''" />
+        <PackageReference Include="HL7-V2" Version="4.0.0-beta2" Condition="'$(IsNuget)' == 'true'" />
     </ItemGroup>
 
     <ItemGroup>
-        <ProjectReference Include="..\src\HL7-V2.csproj" Condition="'$(HL7V2Version)' == ''" />
+        <ProjectReference Include="..\src\HL7-V2.csproj" Condition="'$(IsNuget)' != 'true'" />
     </ItemGroup>
 </Project>

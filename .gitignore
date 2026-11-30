@@ -10,3 +10,5 @@ project.lock.json
 .idea
 BenchmarkDotNet.Artifacts
 .DotSettings.user
+benchmarks-baseline/
+benchmarks-local/

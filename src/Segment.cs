@@ -8,9 +8,7 @@ namespace Efferent.HL7.V2
 {
     public class Segment : MessageElement
     {
-        private FieldCollection _fieldList;
-        private List<(int start, int length)> _fieldBoundaries;
-        private bool _fieldBoundariesComputed;
+        private FieldCollection _fieldList = new FieldCollection();
 
         /// <summary>
         /// The fields of this segment. Built from the segment's text on first use.
@@ -43,7 +41,6 @@ namespace Efferent.HL7.V2
         public Segment(HL7Encoding encoding)
         {
             this.Encoding = encoding;
-            _fieldList = new FieldCollection();
         }
 
         /// <summary>
@@ -55,13 +52,11 @@ namespace Efferent.HL7.V2
         {
             this.Name = name;
             this.Encoding = encoding;
-            _fieldList = new FieldCollection();
         }
 
         /// <summary>
-        /// Computes the field boundaries in the segment's raw text. Invoked lazily, the first time
-        /// the fields are needed. Individual <see cref="Field"/> objects are created on demand
-        /// when a specific field is accessed, not all at once.
+        /// Splits the segment into fields. Invoked lazily, the first time the fields are needed.
+        /// Each field is a slice of the segment's text, and is split further only when it is used.
         /// </summary>
         protected override void ProcessValue()
         {
@@ -69,7 +64,7 @@ namespace Efferent.HL7.V2
             ReadOnlySpan<char> span = memory.Span;
             char fieldDelim = this.Encoding.FieldDelimiter;
 
-            // Find the first field delimiter to skip the segment name (field 0 is segment name)
+            // Find the first field delimiter to skip the segment name (fields 0 is segment name)
             int delimIdx = span.IndexOf(fieldDelim);
             if (delimIdx == -1)
                 return; // no fields
@@ -77,81 +72,33 @@ namespace Efferent.HL7.V2
             int start = delimIdx + 1;
             bool isMsh = this.Name == "MSH";
 
-            _fieldBoundaries ??= new List<(int start, int length)>();
-            _fieldBoundaries.Clear();
+            _fieldList.EnsureCapacity(_fieldList.Count + span.Slice(start).Count(fieldDelim) + 2);
 
-            int fieldStart = start;
             while (true)
             {
-                int nextDelim = span.Slice(fieldStart).IndexOf(fieldDelim);
-                int length = nextDelim < 0
-                    ? span.Length - fieldStart
-                    : nextDelim;
+                int nextDelim = span.Slice(start).IndexOf(fieldDelim);
 
-                _fieldBoundaries.Add((fieldStart, length));
+                ReadOnlyMemory<char> part = nextDelim < 0
+                    ? memory.Slice(start)
+                    : memory.Slice(start, nextDelim);
+
+                // For MSH the first field after the segment name is MSH.2 (the delimiters field, a special case)
+                bool isDelimitersField = isMsh && _fieldList.Count == 0;
+
+                _fieldList.Add(new Field(part, this.Encoding, isDelimitersField));
 
                 if (nextDelim < 0)
                     break;
 
-                fieldStart += nextDelim + 1;
+                start += nextDelim + 1;
             }
 
-            // For MSH, field 1 (the delimiter field) is at position 0 in the field list.
-            // The boundaries list above starts with MSH.2, so insert a boundary for MSH.1 at the front.
             if (isMsh)
             {
-                // MSH.1 is the field delimiter character itself, located at the first field delimiter position
-                _fieldBoundaries.Insert(0, (delimIdx, 1));
+                var field1 = new Field(this.Encoding.FieldDelimiter.ToString().AsMemory(), this.Encoding, true);
+
+                _fieldList.Insert(0, field1);
             }
-
-            _fieldBoundariesComputed = true;
-        }
-
-        /// <summary>
-        /// Creates a <see cref="Field"/> for the given zero-based field index, slicing the
-        /// segment's raw text at the precomputed boundary. Returns null if the index is out of range.
-        /// </summary>
-        /// <param name="zeroBasedIndex">The zero-based index of the field to create.</param>
-        /// <returns>A <see cref="Field"/> slice for that position, or null if out of range.</returns>
-        internal Field CreateField(int zeroBasedIndex)
-        {
-            if (!_fieldBoundariesComputed)
-                ProcessValue();
-
-            if (_fieldBoundaries == null || zeroBasedIndex < 0 || zeroBasedIndex >= _fieldBoundaries.Count)
-                return null;
-
-            var (start, length) = _fieldBoundaries[zeroBasedIndex];
-            ReadOnlyMemory<char> part = RawMemory.Slice(start, length);
-
-            // MSH.1 (index 0) is the delimiter character itself; MSH.2 (index 1) is the
-            // delimiters field (e.g., "^~\&"). Both must not be decoded or split.
-            bool isDelimitersField = this.Name == "MSH" && (zeroBasedIndex == 0 || zeroBasedIndex == 1);
-
-            return new Field(part, this.Encoding, isDelimitersField);
-        }
-
-        /// <summary>
-        /// Gets or creates the field at the given zero-based index, materializing fields
-        /// in order from the segment's raw text up to the requested index.
-        /// </summary>
-        /// <param name="zeroBasedIndex">The zero-based index of the field.</param>
-        /// <returns>The <see cref="Field"/> at that index, or null if out of range.</returns>
-        internal Field GetField(int zeroBasedIndex)
-        {
-            // Materialize fields in order up to the requested index
-            while (_fieldList.Count <= zeroBasedIndex)
-            {
-                Field f = CreateField(_fieldList.Count);
-                if (f == null)
-                    break;
-                _fieldList.Add(f);
-            }
-
-            if (zeroBasedIndex < _fieldList.Count)
-                return _fieldList[zeroBasedIndex];
-
-            return null;
         }
 
         /// <summary>
@@ -241,10 +188,7 @@ namespace Efferent.HL7.V2
 
             try
             {
-                Field field = this.GetField(position);
-                if (field == null)
-                    throw new HL7Exception("Field not available");
-                return field;
+                return this.FieldList[position];
             }
             catch (Exception ex)
             {
@@ -253,28 +197,12 @@ namespace Efferent.HL7.V2
         }
 
         /// <summary>
-        /// Gets all fields contained within the segment. All fields are materialized on demand.
+        /// Gets all fields contained within the segment.
         /// </summary>
         /// <returns>A list of all <see cref="Field"/> objects in the segment.</returns>
         public List<Field> GetAllFields()
         {
-            EnsureParsed();
-
-            // Materialize all fields from the parsed boundaries
-            int boundaryCount = _fieldBoundaries?.Count ?? 0;
-            for (int i = 0; i < boundaryCount; i++)
-                _ = this.GetField(i);
-
-            var allFields = new List<Field>(this.FieldList.Count);
-
-            for (int i = 0; i < this.FieldList.Count; i++)
-            {
-                Field f = this.GetField(i);
-                if (f != null)
-                    allFields.Add(f);
-            }
-
-            return allFields;
+            return this.FieldList;
         }
 
         /// <summary>
@@ -294,26 +222,19 @@ namespace Efferent.HL7.V2
         {
             strMessage.Append(this.Name);
 
-            EnsureParsed();
+            FieldCollection fields = this.FieldList;
 
-            // Materialize all fields from the parsed boundaries so they are in the field list.
-            int boundaryCount = _fieldBoundaries?.Count ?? 0;
-            for (int i = 0; i < boundaryCount; i++)
-                _ = this.GetField(i);
-
-            int fieldCount = this.FieldList.Count;
-
-            if (fieldCount > 0)
+            if (fields.Count > 0)
                 strMessage.Append(Encoding.FieldDelimiter);
 
             int startField = this.Name == "MSH" ? 1 : 0;
 
-            for (int i = startField; i < fieldCount; i++)
+            for (int i = startField; i < fields.Count; i++)
             {
                 if (i > startField)
                     strMessage.Append(Encoding.FieldDelimiter);
 
-                this.GetField(i)?.AppendTo(strMessage);
+                fields[i].AppendTo(strMessage);
             }
 
             strMessage.Append(Encoding.SegmentDelimiter);
@@ -336,15 +257,8 @@ namespace Efferent.HL7.V2
         /// </summary>
         internal void ParseAll()
         {
-            EnsureParsed();
-
-            // Materialize all fields from the parsed boundaries
-            int boundaryCount = _fieldBoundaries?.Count ?? 0;
-            for (int i = 0; i < boundaryCount; i++)
-                _ = this.GetField(i);
-
-            for (int i = 0; i < this.FieldList.Count; i++)
-                this.GetField(i)?.ParseAll();
+            foreach (Field field in FieldList)
+                field?.ParseAll();
         }
     }
 }
