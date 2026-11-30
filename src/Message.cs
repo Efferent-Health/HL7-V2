@@ -825,8 +825,8 @@ namespace Efferent.HL7.V2
                 var msh = this.SegmentList["MSH"].First();
                 var delim = this.Encoding.FieldDelimiter;
 
-                response.Append("MSH").Append(this.Encoding.AllDelimiters).Append(delim).Append(msh.FieldList[4].Value).Append(delim).Append(msh.FieldList[5].Value).Append(delim)
-                    .Append(msh.FieldList[2].Value).Append(delim).Append(msh.FieldList[3].Value).Append(delim)
+                response.Append("MSH").Append(this.Encoding.AllDelimiters).Append(delim).Append(msh.GetField(4)?.Value ?? string.Empty).Append(delim).Append(msh.GetField(5)?.Value ?? string.Empty).Append(delim)
+                    .Append(msh.GetField(2)?.Value ?? string.Empty).Append(delim).Append(msh.GetField(3)?.Value ?? string.Empty).Append(delim)
                     .Append(dateString).Append(delim).Append(delim).Append("ACK").Append(delim).Append(this.MessageControlID).Append(delim)
                     .Append(this.ProcessingID).Append(delim).Append(this.Version).Append(this.Encoding.SegmentDelimiter);
 
@@ -866,7 +866,7 @@ namespace Efferent.HL7.V2
             if (repIndex > 0)
                 repetition = repIndex - 1;
 
-            var field = segment.FieldList[fieldIndex];
+            var field = segment.GetField(fieldIndex);
 
             if (field.HasRepetitions)
                 return field.RepetitionList[repetition];
@@ -889,7 +889,7 @@ namespace Efferent.HL7.V2
 
             fieldIndex--;
 
-            var field = segment.FieldList[fieldIndex];
+            var field = segment.GetField(fieldIndex);
 
             if (field.HasRepetitions)
                 return field.RepetitionList.Count;
