@@ -6,7 +6,7 @@
 ![build](https://github.com/Efferent-Health/HL7-v2/actions/workflows/main.yml/badge.svg?branch=main)
 ![Dependabot PRs](https://img.shields.io/github/issues-pr-raw/Efferent-Health/HL7-V2/dependabot?label=dependabot%20PRs)
 
-This is a lightweight library for composing and parsing HL7 2.x messages, for modern .NET applications. 
+This is a lightweight, high-performance library for composing and parsing HL7 2.x messages, for modern .NET applications. 
 
 It is not tied to any particular version of HL7 nor validates against one. 
 

@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Text;
-using System.Text.RegularExpressions;
 
 namespace Efferent.HL7.V2
 {
@@ -12,9 +11,6 @@ namespace Efferent.HL7.V2
     /// </summary>
     public static partial class MessageHelper
     {
-        [GeneratedRegex(@"^\s*((?:18|19|20)[0-9]{2})(?:(1[0-2]|0[1-9])(?:(3[0-1]|[1-2][0-9]|0[1-9])(?:([0-1][0-9]|2[0-3])(?:([0-5][0-9])(?:([0-5][0-9](?:\.[0-9]{1,4})?)?)?)?)?)?)?(?:([+-][0-1][0-9]|[+-]2[0-3])([0-5][0-9]))?\s*$", RegexOptions.Singleline)]
-        private static partial Regex ParseDateTimeRegex();
-
         /// <summary>
         /// Splits a string into a list of substrings based on the specified string delimiter.
         /// </summary>
@@ -395,6 +391,9 @@ namespace Efferent.HL7.V2
         /// <inheritdoc cref="ParseDateTime(string, out TimeZone, bool, bool)" path="/exception[@cref='FormatException']"/>
         public static DateTime? ParseDateTime(string dateTimeString, bool throwException = false, bool applyOffset = true)
         {
+            if (dateTimeString is null)
+                throw new FormatException("Invalid date format");
+
             return ParseDateTime(dateTimeString, out TimeSpan offset, throwException, applyOffset);
         }
 
@@ -431,46 +430,159 @@ namespace Efferent.HL7.V2
         /// <exception cref="FormatException">Thrown when <paramref name="throwException"/> is <c>true</c> and the input string is not in a valid HL7 date time format.</exception>
         public static DateTime? ParseDateTime(string dateTimeString, out TimeSpan offset, bool throwException = false, bool applyOffset = false)
         {
-            var matches = ParseDateTimeRegex().Matches(dateTimeString);
+            offset = TimeSpan.Zero;
 
-            offset = new TimeSpan();
+            ReadOnlySpan<char> s = dateTimeString.AsSpan().Trim();
+            if (s.Length < 4)
+                goto fail;
+
+            int pos = 0;
+
+            // 1. Required 4-digit year: 1800..2099
+            if (!TryRead2Digits(s, ref pos, out int century) || century is < 18 or > 20)
+                goto fail;
+
+            if (!TryRead2Digits(s, ref pos, out int yearOfCentury))
+                goto fail;
+
+            int year = century * 100 + yearOfCentury;
+            int month = 1;
+            int day = 1;
+            int hours = 0;
+            int mins = 0;
+            double secs = 0;
+
+            // 2. Optional MM (01..12)
+            if (pos + 2 <= s.Length && s[pos] is not ('+' or '-'))
+            {
+                if (!TryRead2Digits(s, ref pos, out int m) || m is < 1 or > 12)
+                    goto fail;
+                month = m;
+
+                // 3. Optional DD (01..31)
+                if (pos + 2 <= s.Length && s[pos] is not ('+' or '-'))
+                {
+                    if (!TryRead2Digits(s, ref pos, out int d) || d is < 1 or > 31)
+                        goto fail;
+                    day = d;
+
+                    // 4. Optional HH (00..23)
+                    if (pos + 2 <= s.Length && s[pos] is not ('+' or '-'))
+                    {
+                        if (!TryRead2Digits(s, ref pos, out int h) || h > 23)
+                            goto fail;
+                        hours = h;
+
+                        // 5. Optional mm (00..59)
+                        if (pos + 2 <= s.Length && s[pos] is not ('+' or '-'))
+                        {
+                            if (!TryRead2Digits(s, ref pos, out int min) || min > 59)
+                                goto fail;
+                            mins = min;
+
+                            // 6. Optional ss[.ffff] (00..59, optional '.' + 1..4 digits)
+                            if (pos + 2 <= s.Length && s[pos] is not ('+' or '-'))
+                            {
+                                if (!TryRead2Digits(s, ref pos, out int sec) || sec > 59)
+                                    goto fail;
+
+                                int secStart = pos - 2;
+                                int secEnd = pos;
+
+                                if (pos < s.Length && s[pos] == '.')
+                                {
+                                    int fracStart = pos + 1;
+                                    int fracDigits = 0;
+                                    int p = fracStart;
+
+                                    while (p < s.Length && fracDigits < 4 && (uint)(s[p] - '0') <= 9u)
+                                    {
+                                        fracDigits++;
+                                        p++;
+                                    }
+
+                                    if (fracDigits > 0)
+                                    {
+                                        pos = p;
+                                        secEnd = p;
+                                    }
+                                }
+
+                                secs = double.Parse(s[secStart..secEnd], CultureInfo.InvariantCulture);
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 7. Optional timezone offset: [+-](00..23|24? -> 00..23) + (00..59)
+            int tzh = 0;
+            int tzm = 0;
+            if (pos < s.Length)
+            {
+                char sign = s[pos];
+                if (sign is not ('+' or '-'))
+                    goto fail;
+
+                int tzSign = sign == '+' ? 1 : -1;
+                pos++;
+
+                if (!TryRead2Digits(s, ref pos, out int rawTzh) || rawTzh > 23)
+                    goto fail;
+
+                if (!TryRead2Digits(s, ref pos, out tzm) || tzm > 59)
+                    goto fail;
+
+                tzh = tzSign * rawTzh;
+            }
+
+            // Reject any leftover characters (e.g. partial fractional digits or extra tokens)
+            if (pos != s.Length)
+                goto fail;
+
+            offset = new TimeSpan(tzh, tzm, 0);
 
             try
             {
-                if (matches.Count != 1)
-                    throw new FormatException("Invalid date format");
-
-                var groups = matches[0].Groups;
-                int year = int.Parse(groups[1].Value, CultureInfo.InvariantCulture);
-                int month = groups[2].Success ? int.Parse(groups[2].Value, CultureInfo.InvariantCulture) : 1;
-                int day = groups[3].Success ? int.Parse(groups[3].Value, CultureInfo.InvariantCulture) : 1;
-                int hours = groups[4].Success ? int.Parse(groups[4].Value, CultureInfo.InvariantCulture) : 0;
-                int mins = groups[5].Success ? int.Parse(groups[5].Value, CultureInfo.InvariantCulture) : 0;
-
-                double secs = groups[6].Success ? double.Parse(groups[6].Value, CultureInfo.InvariantCulture) : 0;
-               
-                int tzh = groups[7].Success ? int.Parse(groups[7].Value, CultureInfo.InvariantCulture) : 0;
-                int tzm = groups[8].Success ? int.Parse(groups[8].Value, CultureInfo.InvariantCulture) : 0;
-                offset = new TimeSpan(tzh, tzm, 0);
-
                 if (applyOffset)
                 {
-                    // When applying offset, convert to UTC
-                    return new DateTime(year, month, day, hours, mins, 0, DateTimeKind.Utc).AddSeconds(secs).Subtract(offset);
+                    return new DateTime(year, month, day, hours, mins, 0, DateTimeKind.Utc)
+                        .AddSeconds(secs)
+                        .Subtract(offset);
                 }
-                else
-                {
-                    // When not applying offset, return as Unspecified and leave to the caller to handle
-                    return new DateTime(year, month, day, hours, mins, 0).AddSeconds(secs);
-                }
+
+                return new DateTime(year, month, day, hours, mins, 0)
+                    .AddSeconds(secs);
             }
-            catch
+            catch (ArgumentOutOfRangeException ex)
             {
                 if (throwException)
-                    throw;
+                    throw new FormatException("Invalid date format", ex);
 
                 return null;
             }
+
+fail:
+            if (throwException)
+                throw new FormatException("Invalid date format");
+
+            return null;
+        }
+
+        private static bool TryRead2Digits(ReadOnlySpan<char> s, ref int pos, out int value)
+        {
+            value = 0;
+            if (pos + 2 > s.Length)
+                return false;
+
+            int d0 = s[pos] - '0';
+            int d1 = s[pos + 1] - '0';
+            if ((uint)d0 > 9u || (uint)d1 > 9u)
+                return false;
+
+            value = d0 * 10 + d1;
+            pos += 2;
+            return true;
         }
 
         /// <summary>
