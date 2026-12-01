@@ -1,3 +1,6 @@
+# Exclude an entire benchmarks folder
+benchmarks/** linguist-vendored
+
 # Enforce LF line endings for text files to ensure cross-platform consistency
 * text=auto eol=lf
 *.cs text eol=lf
