@@ -13,7 +13,7 @@
 
     <ItemGroup>
         <PackageReference Include="BenchmarkDotNet" Version="0.15.8" />
-        <PackageReference Include="HL7-V2" Version="4.0.0-beta2" Condition="'$(IsNuget)' == 'true'" />
+        <PackageReference Include="HL7-V2" Version="3.8.1" Condition="'$(IsNuget)' == 'true'" />
     </ItemGroup>
 
     <ItemGroup>
