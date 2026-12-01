@@ -1,0 +1,6 @@
+<Solution>
+  <Project Path="src\HL7-V2.csproj" />
+  <Project Path="test\HL7test.csproj" />
+  <Project Path="benchmarks\regression\Benchmarks.csproj" />
+  <Project Path="benchmarks\competitive\dotnet-benchmark\dotnet-benchmark.csproj" />
+</Solution>

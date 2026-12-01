@@ -1,0 +1,253 @@
+/*
+LAST BENCHMARK:
+| Library | Threads | Throughput (ops/sec) | Total µs | Read µs | JSON µs |
+| Java (HAPI) | 1 | 30,931 | 32.330 | 29.150 | 3.179 |
+| Java (HAPI) | 4 | 104,280 | 9.589 | 8.672 | 0.918 |
+*/
+
+
+import ca.uhn.hl7v2.DefaultHapiContext;
+import ca.uhn.hl7v2.HapiContext;
+import ca.uhn.hl7v2.model.Message;
+import ca.uhn.hl7v2.model.Structure;
+import ca.uhn.hl7v2.model.Type;
+import ca.uhn.hl7v2.parser.Parser;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.util.concurrent.TimeUnit;
+
+/**
+ * Simple throughput benchmark for HL7 parsing in Java using HAPI (ca.uhn.hapi).
+ *
+ * Parses an HL7 ORM message, extracts patient fields, serializes to JSON.
+ * Uses System.nanoTime() for wall-clock timing (no benchmark library).
+ * Supports single-threaded and multi-threaded runs via command-line argument.
+ * Output format: java|parse|{thread_count}|{ops}|{avg_total_us}|{avg_read_us}|{avg_json_us}
+ */
+public class benchmark {
+
+    private static final String[] FIELDS = {
+        "MSH.3", "MSH.4", "MSH.5", "MSH.9",
+        "PID.7", "PID.8", "PID.5.1"
+    };
+
+    private static final String SAMPLE_MESSAGE;
+
+    static {
+        String msg = null;
+        try {
+            Path dataFile = findDataFile();
+            msg = new String(Files.readAllBytes(dataFile));
+        } catch (Exception e) {
+            System.err.println("Could not find data/orm-sample.hl7: " + e.getMessage());
+        }
+        SAMPLE_MESSAGE = msg;
+    }
+
+    private static Path findDataFile() throws Exception {
+        Path dir = Paths.get(".").toRealPath();
+        while (true) {
+            Path candidate = dir.resolve("data").resolve("orm-sample.hl7");
+            if (Files.exists(candidate)) {
+                return candidate;
+            }
+            Path parent = dir.getParent();
+            if (parent == null || parent.equals(dir)) {
+                throw new Exception("Could not find data/orm-sample.hl7");
+            }
+            dir = parent;
+        }
+    }
+
+    private static String extractField(Message msg, String path) {
+        String[] parts = path.split("\\.", 2);
+        String segName = parts[0];
+        String fieldPart = parts.length > 1 ? parts[1] : "";
+
+        try {
+            Structure[] segments = msg.getAll(segName);
+            if (segments.length == 0) {
+                return null;
+            }
+            ca.uhn.hl7v2.model.Segment seg = (ca.uhn.hl7v2.model.Segment) segments[0];
+
+            String fieldIdxStr = fieldPart.split("\\.")[0];
+            int fieldIdx;
+            try {
+                fieldIdx = Integer.parseInt(fieldIdxStr);
+            } catch (NumberFormatException e) {
+                return null;
+            }
+            if (fieldIdx < 1) {
+                return null;
+            }
+
+            Type[] field = seg.getField(fieldIdx);
+            if (field == null || field.length == 0 || field[0] == null) {
+                return null;
+            }
+            String value = field[0].toString();
+            if (value == null) {
+                return null;
+            }
+
+            String[] compParts = fieldPart.split("\\.");
+            if (compParts.length > 1) {
+                try {
+                    int compIdx = Integer.parseInt(compParts[1]) - 1;
+                    String[] comps = value.split("\\^");
+                    if (compIdx < 0 || compIdx >= comps.length) {
+                        return null;
+                    }
+                    return comps[compIdx];
+                } catch (NumberFormatException e) {
+                    return null;
+                }
+            }
+
+            return value;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private static long[] runOnce(Parser parser, String msg) {
+        long t0 = System.nanoTime();
+
+        Message parsed;
+        try {
+            parsed = parser.parse(msg);
+        } catch (Exception e) {
+            // Should not happen with a valid sample message; fail the iteration.
+            return new long[]{0, 0, 0};
+        }
+        long t1 = System.nanoTime();
+
+        StringBuilder json = new StringBuilder("{");
+        for (int i = 0; i < FIELDS.length; i++) {
+            if (i > 0) json.append(",");
+            json.append("\"").append(FIELDS[i]).append("\":");
+            String v = extractField(parsed, FIELDS[i]);
+            json.append(v == null ? "null" : "\"" + escapeJson(v) + "\"");
+        }
+        json.append("}");
+        long t2 = System.nanoTime();
+
+        return new long[]{t1 - t0, t2 - t1, (t1 - t0) + (t2 - t1)};
+    }
+
+    private static String escapeJson(String s) {
+        return s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t");
+    }
+
+    private static long[] runSingle(Parser parser, String msg, long runEndNs) {
+        long startNs = System.nanoTime();
+        long iterations = 0;
+        long totalReadNs = 0, totalJsonNs = 0;
+
+        while (System.nanoTime() < runEndNs) {
+            long[] r = runOnce(parser, msg);
+            totalReadNs += r[0];
+            totalJsonNs += r[1];
+            iterations++;
+        }
+
+        return new long[]{iterations, System.nanoTime() - startNs, totalReadNs, totalJsonNs};
+    }
+
+    private static long[] worker(Parser parser, String msg, long runEndNs) {
+        long iterations = 0;
+        long readNs = 0, jsonNs = 0;
+        while (System.nanoTime() < runEndNs) {
+            long[] r = runOnce(parser, msg);
+            readNs += r[0];
+            jsonNs += r[1];
+            iterations++;
+        }
+        return new long[]{iterations, readNs, jsonNs};
+    }
+
+    private static long[] runMulti(Parser parser, String msg, long runEndNs, int threadCount) throws InterruptedException {
+        long startNs = System.nanoTime();
+        Thread[] threads = new Thread[threadCount];
+        long[][] results = new long[threadCount][3];
+
+        for (int i = 0; i < threadCount; i++) {
+            final int idx = i;
+            threads[i] = new Thread(() -> {
+                long[] r = worker(parser, msg, runEndNs);
+                results[idx][0] = r[0];
+                results[idx][1] = r[1];
+                results[idx][2] = r[2];
+            });
+            threads[i].start();
+        }
+        for (int i = 0; i < threadCount; i++) {
+            threads[i].join();
+        }
+
+        long totalIterations = 0, totalReadNs = 0, totalJsonNs = 0;
+        for (int i = 0; i < threadCount; i++) {
+            totalIterations += results[i][0];
+            totalReadNs += results[i][1];
+            totalJsonNs += results[i][2];
+        }
+        return new long[]{totalIterations, System.nanoTime() - startNs, totalReadNs, totalJsonNs};
+    }
+
+    private static void printResults(int threadCount, long iterations, long wallNs, long totalReadNs, long totalJsonNs) {
+        double wallUs = wallNs / 1000.0;
+        long opsPerSec = wallUs > 0 ? (long) (iterations * 1_000_000.0 / wallUs) : 0;
+        String avgTotalUs = iterations > 0 ? String.format("%.3f", wallUs / iterations) : "0.000";
+
+        long phaseSumNs = totalReadNs + totalJsonNs;
+        String avgReadUs, avgJsonUs;
+        if (phaseSumNs > 0 && iterations > 0) {
+            double share = wallUs / iterations;
+            avgReadUs = String.format("%.3f", share * ((double) totalReadNs / phaseSumNs));
+            avgJsonUs = String.format("%.3f", share * ((double) totalJsonNs / phaseSumNs));
+        } else {
+            avgReadUs = "0.000";
+            avgJsonUs = "0.000";
+        }
+
+        System.out.printf("java|parse|%d|%d|%s|%s|%s%n", threadCount, opsPerSec, avgTotalUs, avgReadUs, avgJsonUs);
+    }
+
+    public static void main(String[] args) throws Exception {
+        int threadCount = 1;
+        if (args.length > 0) {
+            try {
+                threadCount = Integer.parseInt(args[0]);
+                if (threadCount < 1) threadCount = 1;
+            } catch (NumberFormatException e) {
+                threadCount = 1;
+            }
+        }
+
+        if (SAMPLE_MESSAGE == null) {
+            System.err.println("No sample message loaded.");
+            System.exit(1);
+        }
+
+        HapiContext context = new DefaultHapiContext();
+        Parser parser = context.getPipeParser();
+
+        long warmupEndNs = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+        while (System.nanoTime() < warmupEndNs) {
+            runOnce(parser, SAMPLE_MESSAGE);
+        }
+
+        long runEndNs = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+
+        if (threadCount <= 1) {
+            long[] r = runSingle(parser, SAMPLE_MESSAGE, runEndNs);
+            printResults(1, r[0], r[1], r[2], r[3]);
+        } else {
+            long[] r = runMulti(parser, SAMPLE_MESSAGE, runEndNs, threadCount);
+            printResults(threadCount, r[0], r[1], r[2], r[3]);
+        }
+    }
+}

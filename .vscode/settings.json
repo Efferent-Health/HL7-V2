@@ -9,7 +9,11 @@
         "**/bin": true,
         "**/obj": true,
         "benchmarks-baseline/": true,
-        "benchmarks-local/": true
+        "benchmarks-local/": true,
+        "**/elixir-benchmark/_build": true,
+        "**/elixir-benchmark/deps": true,
+        "**/java-benchmark/lib": true,
+        "**/__pycache__": true
     },
     "git.confirmSync": false,
     "editor.renderWhitespace": "all",

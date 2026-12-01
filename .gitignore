@@ -12,3 +12,7 @@ BenchmarkDotNet.Artifacts
 .DotSettings.user
 benchmarks-baseline/
 benchmarks-local/
+**/elixir-benchmark/_build
+**/elixir-benchmark/deps
+**/java-benchmark/lib
+**/__pycache__
