@@ -6,8 +6,10 @@ on:
       - main
     paths-ignore:
       - .gitignore
+      - .gitattributes
       - README.md
       - LICENSE.txt
+      - wiki
 
 jobs:
   build:

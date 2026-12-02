@@ -17,6 +17,6 @@
     </ItemGroup>
 
     <ItemGroup>
-        <ProjectReference Include="..\src\HL7-V2.csproj" Condition="'$(IsNuget)' != 'true'" />
+        <ProjectReference Include="..\..\src\HL7-V2.csproj" Condition="'$(IsNuget)' != 'true'" />
     </ItemGroup>
 </Project>

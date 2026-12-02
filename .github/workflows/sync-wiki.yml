@@ -1,0 +1,44 @@
+name: Sync Wiki
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'wiki/**'
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout source repository
+        uses: actions/checkout@v7
+        with:
+          path: source-repo
+
+      - name: Checkout wiki repository
+        uses: actions/checkout@v7
+        with:
+          repository: Efferent-Health/HL7-V2.wiki.git
+          token: ${{ secrets.GITHUB_TOKEN }}
+          path: wiki-repo
+
+      - name: Copy wiki contents
+        run: |
+          rm -rf wiki-repo/*
+          cp -r source-repo/wiki/* wiki-repo/
+
+      - name: Commit and push wiki changes
+        run: |
+          cd wiki-repo
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "No changes to sync."
+          else
+            git commit -m "Sync wiki from main repository [skip ci]"
+            git push
+          fi

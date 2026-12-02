@@ -145,6 +145,27 @@ namespace Efferent.HL7.V2
         }
 
         /// <summary>
+        /// Attempts to retrieve the subcomponent at the specified one-based position within the component.
+        /// </summary>
+        /// <param name="position">1-based index of the subcomponent to retrieve.</param>
+        /// <param name="subComponent">When this method returns, contains the <see cref="SubComponent"/> at the
+        /// specified position if it exists; otherwise, <c>null</c>.</param>
+        /// <returns><c>true</c> if the subcomponent exists at the specified position; otherwise, <c>false</c>.</returns>
+        public bool TryGetSubComponent(int position, out SubComponent subComponent)
+        {
+            position--;
+            subComponent = null;
+
+            if (position >= 0 && position < SubComponentList.Count)
+            {
+                subComponent = SubComponentList[position];
+                return true;
+            }
+
+            return false;
+        }
+
+        /// <summary>
         /// Returns the full list of SubComponents for this Component.
         /// </summary>
         /// <returns>List of <see cref="SubComponent"/> objects (may be empty).</returns>

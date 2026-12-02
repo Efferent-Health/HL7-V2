@@ -230,6 +230,20 @@ namespace Efferent.HL7.V2
         }
 
         /// <summary>
+        /// Attempts to retrieve the component at the specified one-based position within the field.
+        /// </summary>
+        /// <param name="position">The one-based position of the component to retrieve.</param>
+        /// <param name="component">When this method returns, contains the <see cref="Component"/> at the specified
+        /// position if it exists; otherwise, <c>null</c>.</param>
+        /// <returns><c>true</c> if the component exists at the specified position; otherwise, <c>false</c>.</returns>
+        public bool TryGetComponent(int position, out Component component)
+        {
+            position--;
+            component = this.ComponentList[position];
+            return component != null;
+        }
+
+        /// <summary>
         /// Retrieves all components of the field.
         /// </summary>
         /// <returns>A list of all components in the field.</returns>
@@ -261,6 +275,26 @@ namespace Efferent.HL7.V2
                 return RepetitionList[repetitionNumber - 1];
 
             return null;
+        }
+
+        /// <summary>
+        /// Attempts to retrieve the repetition at the specified one-based repetition number.
+        /// </summary>
+        /// <param name="repetitionNumber">The repetition number to retrieve (1-based index).</param>
+        /// <param name="repetition">When this method returns, contains the <see cref="Field"/> repetition at the
+        /// specified repetition number if it exists; otherwise, <c>null</c>.</param>
+        /// <returns><c>true</c> if the repetition exists at the specified repetition number; otherwise, <c>false</c>.</returns>
+        public bool TryGetRepetition(int repetitionNumber, out Field repetition)
+        {
+            repetition = null;
+
+            if (this.HasRepetitions && repetitionNumber >= 1 && repetitionNumber <= RepetitionList.Count)
+            {
+                repetition = RepetitionList[repetitionNumber - 1];
+                return true;
+            }
+
+            return false;
         }
 
         /// <summary>

@@ -197,6 +197,20 @@ namespace Efferent.HL7.V2
         }
 
         /// <summary>
+        /// Attempts to retrieve the field at the specified one-based position within the segment.
+        /// </summary>
+        /// <param name="position">The one-based position of the field to retrieve.</param>
+        /// <param name="field">When this method returns, contains the <see cref="Field"/> at the specified
+        /// position if it exists; otherwise, <c>null</c>.</param>
+        /// <returns><c>true</c> if the field exists at the specified position; otherwise, <c>false</c>.</returns>
+        public bool TryGetField(int position, out Field field)
+        {
+            position--;
+            field = this.FieldList[position];
+            return field != null;
+        }
+
+        /// <summary>
         /// Gets all fields contained within the segment.
         /// </summary>
         /// <returns>A list of all <see cref="Field"/> objects in the segment.</returns>
