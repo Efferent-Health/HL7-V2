@@ -28,6 +28,8 @@ For performance reasons, version 4 won't support .NET Standard anymore.
 
 Read the full documentation in the [wiki page](https://github.com/Efferent-Health/HL7-V2/wiki/Composing-a-new-HL7-message).
 
+The wiki repo (separated) is automatically mirrored from the main repo's `/wiki` folder.
+
 ## Credits
 This library superseeds a previous github project: https://github.com/Efferent-Health/HL7-dotnetcore (read [#1](https://github.com/Efferent-Health/HL7-V2/issues/1))
 

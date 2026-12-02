@@ -1,44 +1,88 @@
 name: Sync Wiki
 
+# Publishes this repo's wiki/ directory to the repo's GitHub wiki
+# (Efferent-Health/HL7-V2.wiki.git) on every push to `main` that touches wiki/**.
+#
+# Source of truth: wiki/ in this repo. The wiki repo is downstream-only — it is
+# overwritten on every publish, so direct edits there (including via the GitHub
+# UI) are lost. To edit the wiki, change wiki/ and push to main.
+#
+# Auth: the built-in GITHUB_TOKEN with `contents: write` is sufficient because
+# the wiki belongs to the same repository. If your org policy blocks the token
+# for the wiki remote, create a fine-grained PAT with Contents read/write, store
+# it as the WIKI_TOKEN secret, and replace the token line below.
+#
+# One-time setup: enable the wiki and create at least one page via the GitHub UI
+# (Settings -> Features -> Wikis). GitHub does not initialize the wiki repo until
+# the first page exists, and this workflow cannot clone it until then.
+
 on:
   push:
     branches:
       - main
     paths:
       - 'wiki/**'
+      - '.github/workflows/sync-wiki.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-wiki
+  cancel-in-progress: false
 
 jobs:
   sync:
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
+    timeout-minutes: 10
+    env:
+      TARGET_REPO: ${{ github.repository }}
+      SOURCE_SHA: ${{ github.sha }}
     steps:
       - name: Checkout source repository
         uses: actions/checkout@v7
-        with:
-          path: source-repo
 
-      - name: Checkout wiki repository
-        uses: actions/checkout@v7
-        with:
-          repository: Efferent-Health/HL7-V2.wiki.git
-          token: ${{ secrets.GITHUB_TOKEN }}
-          path: wiki-repo
-
-      - name: Copy wiki contents
+      - name: Configure git identity
         run: |
-          rm -rf wiki-repo/*
-          cp -r source-repo/wiki/* wiki-repo/
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "github-actions[bot]@users.noreply.github.com"
 
-      - name: Commit and push wiki changes
+      - name: Publish wiki content
+        env:
+          SYNC_TOKEN: ${{ github.token }}
         run: |
-          cd wiki-repo
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add -A
-          if git diff --cached --quiet; then
-            echo "No changes to sync."
-          else
-            git commit -m "Sync wiki from main repository [skip ci]"
-            git push
+          set -euo pipefail
+
+          src="$GITHUB_WORKSPACE/wiki"
+          if [ ! -d "$src" ] || [ -z "$(ls -A "$src" 2>/dev/null)" ]; then
+            echo "No wiki/ content; nothing to publish."
+            exit 0
           fi
+
+          short=$(printf '%s' "$SOURCE_SHA" | cut -c1-7)
+          work=$(mktemp -d)
+          cd "$work"
+
+          remote="https://x-access-token:${SYNC_TOKEN}@github.com/${TARGET_REPO}.wiki.git"
+
+          if ! git clone --quiet "$remote" wiki; then
+            echo "::error::Could not clone ${TARGET_REPO}.wiki.git."
+            echo "Enable the wiki on ${TARGET_REPO} and create at least one page (e.g., Home)"
+            echo "via the GitHub UI (Settings -> Features -> Wikis) to initialize the wiki repo,"
+            echo "then re-run this workflow."
+            exit 1
+          fi
+
+          cd wiki
+          find . -mindepth 1 -maxdepth 1 ! -name '.git' -exec rm -rf {} +
+          cp -r "$src"/ ./
+
+          if [ -z "$(git status --porcelain)" ]; then
+            echo "Wiki already up to date."
+            exit 0
+          fi
+
+          git add -A
+          git commit -q -m "Sync from ${TARGET_REPO}@${short}"
+          git push origin "$(git symbolic-ref --short HEAD)"
