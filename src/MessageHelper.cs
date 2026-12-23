@@ -451,6 +451,11 @@ namespace Efferent.HL7.V2
                
                 int tzh = groups[7].Success ? int.Parse(groups[7].Value, CultureInfo.InvariantCulture) : 0;
                 int tzm = groups[8].Success ? int.Parse(groups[8].Value, CultureInfo.InvariantCulture) : 0;
+
+                // The sign belongs to the whole offset, so it also applies to the minutes (also for -00xx, where the hours are zero)
+                if (groups[7].Value.StartsWith('-'))
+                    tzm = -tzm;
+
                 offset = new TimeSpan(tzh, tzm, 0);
 
                 if (applyOffset)

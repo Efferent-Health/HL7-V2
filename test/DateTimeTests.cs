@@ -56,7 +56,7 @@ namespace Efferent.HL7.V2.Test
         public void ParseDateTimeMilliseconds_Correctness_WithOffset()
         {
             var date = MessageHelper.ParseDateTime("20151231234500.123-2358").Value;
-            Assert.AreEqual(new DateTime(2015, 12, 31, 23, 45, 00, 123).Subtract(new TimeSpan(-23, 58, 0)), date);
+            Assert.AreEqual(new DateTime(2015, 12, 31, 23, 45, 00, 123).Subtract(new TimeSpan(-23, -58, 0)), date);
             Assert.AreEqual(DateTimeKind.Utc, date.Kind);
         }
 
@@ -67,7 +67,7 @@ namespace Efferent.HL7.V2.Test
             var date = MessageHelper.ParseDateTime("20151231234502.123-2358", out offset).Value;
             Assert.AreEqual(new DateTime(2015, 12, 31, 23, 45, 02, 123), date);
             Assert.AreEqual(DateTimeKind.Unspecified, date.Kind);
-            Assert.AreEqual(new TimeSpan(-23, 58, 0), offset);
+            Assert.AreEqual(new TimeSpan(-23, -58, 0), offset);
         }
 
         [TestMethod]
@@ -75,9 +75,9 @@ namespace Efferent.HL7.V2.Test
         {
             TimeSpan offset;
             var date = MessageHelper.ParseDateTime("20151231234500.123-2358", out offset, applyOffset: true).Value;
-            Assert.AreEqual(new DateTime(2015, 12, 31, 23, 45, 00, 123).Subtract(new TimeSpan(-23, 58, 0)), date);
+            Assert.AreEqual(new DateTime(2015, 12, 31, 23, 45, 00, 123).Subtract(new TimeSpan(-23, -58, 0)), date);
             Assert.AreEqual(DateTimeKind.Utc, date.Kind);
-            Assert.AreEqual(new TimeSpan(-23, 58, 0), offset);
+            Assert.AreEqual(new TimeSpan(-23, -58, 0), offset);
         }
 
         [TestMethod]
@@ -92,7 +92,7 @@ namespace Efferent.HL7.V2.Test
         public void ParseDateTimeMicroseconds_Correctness_WithOffset()
         {
             var date = MessageHelper.ParseDateTime("20151231234500.1234-2358").Value;
-            Assert.AreEqual(new DateTime(2015, 12, 31, 23, 45, 00, 123).AddMicroseconds(400).Subtract(new TimeSpan(-23, 58, 0)), date);
+            Assert.AreEqual(new DateTime(2015, 12, 31, 23, 45, 00, 123).AddMicroseconds(400).Subtract(new TimeSpan(-23, -58, 0)), date);
             Assert.AreEqual(DateTimeKind.Utc, date.Kind);
         }
 
@@ -103,7 +103,7 @@ namespace Efferent.HL7.V2.Test
             var date = MessageHelper.ParseDateTime("20151231234502.1234-2358", out offset).Value;
             Assert.AreEqual(new DateTime(2015, 12, 31, 23, 45, 02, 123).AddMicroseconds(400), date);
             Assert.AreEqual(DateTimeKind.Unspecified, date.Kind);
-            Assert.AreEqual(new TimeSpan(-23, 58, 0), offset);
+            Assert.AreEqual(new TimeSpan(-23, -58, 0), offset);
         }
 
         [TestMethod]
@@ -111,9 +111,22 @@ namespace Efferent.HL7.V2.Test
         {
             TimeSpan offset;
             var date = MessageHelper.ParseDateTime("20151231234500.1234-2358", out offset, applyOffset: true).Value;
-            Assert.AreEqual(new DateTime(2015, 12, 31, 23, 45, 00, 123).AddMicroseconds(400).Subtract(new TimeSpan(-23, 58, 0)), date);
+            Assert.AreEqual(new DateTime(2015, 12, 31, 23, 45, 00, 123).AddMicroseconds(400).Subtract(new TimeSpan(-23, -58, 0)), date);
             Assert.AreEqual(DateTimeKind.Utc, date.Kind);
-            Assert.AreEqual(new TimeSpan(-23, 58, 0), offset);
+            Assert.AreEqual(new TimeSpan(-23, -58, 0), offset);
+        }
+
+        [TestMethod]
+        [DataRow("20260115120000+0300", 180)]
+        [DataRow("20260115120000+0530", 330)]
+        [DataRow("20260115120000-0300", -180)]
+        [DataRow("20260115120000-0330", -210)]
+        [DataRow("20260115120000-0030", -30)]
+        public void ParseDateTime_OffsetSign_AppliesToHoursAndMinutes(string dateTimeString, int offsetMinutes)
+        {
+            var date = MessageHelper.ParseDateTime(dateTimeString, out TimeSpan offset, applyOffset: true).Value;
+            Assert.AreEqual(TimeSpan.FromMinutes(offsetMinutes), offset);
+            Assert.AreEqual(new DateTime(2026, 1, 15, 12, 0, 0).AddMinutes(-offsetMinutes), date);
         }
 
         [TestMethod]
