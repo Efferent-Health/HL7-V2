@@ -76,6 +76,25 @@ namespace Efferent.HL7.V2.Test
         }
 
         [TestMethod]
+        public void GetAck_KeepsEscapedDelimitersInHeaderFields()
+        {
+            var message = new Message("MSH|^~\\&|LAB\\F\\1|FAC\\T\\A|APP\\S\\B|DEST^1.2.3^ISO|20260101||ADT^A01|ID\\F\\7|P|2.3\rPID|1\r");
+            message.ParseMessage();
+
+            foreach (var response in new[] { message.GetACK(), message.GetNACK("AE", "Error message") })
+            {
+                Assert.IsNotNull(response);
+                Assert.AreEqual("APP^B", response.GetValue("MSH.3"));
+                Assert.AreEqual("DEST^1.2.3^ISO", response.GetValue("MSH.4"));
+                Assert.AreEqual("LAB|1", response.GetValue("MSH.5"));
+                Assert.AreEqual("FAC&A", response.GetValue("MSH.6"));
+                Assert.AreEqual("ACK", response.GetValue("MSH.9"));
+                Assert.AreEqual("ID|7", response.GetValue("MSH.10"));
+                Assert.AreEqual("ID|7", response.GetValue("MSA.2"));
+            }
+        }
+
+        [TestMethod]
         public void GenerateAckNoEscapeDelimiterTest()
         {
             var sampleMessage = @"MSH|^~&|EPIC||||20191107134803|ALEVIB01|ORM^O01|23|T|2.3|||||||||||";

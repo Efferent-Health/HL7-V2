@@ -825,12 +825,15 @@ namespace Efferent.HL7.V2
                 var msh = this.SegmentList["MSH"].First();
                 var delim = this.Encoding.FieldDelimiter;
 
-                response.Append("MSH").Append(this.Encoding.AllDelimiters).Append(delim).Append(msh.FieldList[4].Value).Append(delim).Append(msh.FieldList[5].Value).Append(delim)
-                    .Append(msh.FieldList[2].Value).Append(delim).Append(msh.FieldList[3].Value).Append(delim)
-                    .Append(dateString).Append(delim).Append(delim).Append("ACK").Append(delim).Append(this.MessageControlID).Append(delim)
+                // These values were decoded when the message was parsed: escape them again
+                var controlID = string.IsNullOrEmpty(this.MessageControlID) ? this.MessageControlID : this.Encoding.Encode(this.MessageControlID);
+
+                response.Append("MSH").Append(this.Encoding.AllDelimiters).Append(delim).Append(msh.FieldList[4].UndecodedValue).Append(delim).Append(msh.FieldList[5].UndecodedValue).Append(delim)
+                    .Append(msh.FieldList[2].UndecodedValue).Append(delim).Append(msh.FieldList[3].UndecodedValue).Append(delim)
+                    .Append(dateString).Append(delim).Append(delim).Append("ACK").Append(delim).Append(controlID).Append(delim)
                     .Append(this.ProcessingID).Append(delim).Append(this.Version).Append(this.Encoding.SegmentDelimiter);
 
-                response.Append("MSA").Append(delim).Append(code).Append(delim).Append(this.MessageControlID).Append((isNack ? delim + errMsg : string.Empty)).Append(this.Encoding.SegmentDelimiter);
+                response.Append("MSA").Append(delim).Append(code).Append(delim).Append(controlID).Append((isNack ? delim + errMsg : string.Empty)).Append(this.Encoding.SegmentDelimiter);
             }
             else
             {
