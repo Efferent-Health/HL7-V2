@@ -87,6 +87,22 @@ namespace Efferent.HL7.V2.Test
         }
 
         [TestMethod]
+        public void AddNewSegment_AfterRemoveSegment_GoesToTheEnd()
+        {
+            var message = new Message("MSH|^~\\&|A|B|C|D|20260101||ADT^A01|1|P|2.3\rEVN|A01\rPID|1\rNK1|1\rPV1|1\r");
+            message.ParseMessage();
+
+            Assert.IsTrue(message.RemoveSegment("EVN"));
+            Assert.IsTrue(message.RemoveSegment("PID"));
+            message.AddNewSegment(new Segment("NK1", message.Encoding));
+            message.AddNewSegment(new Segment("ZZ1", message.Encoding));
+
+            CollectionAssert.AreEqual(
+                new[] { "MSH", "NK1", "PV1", "NK1", "ZZ1" },
+                message.Segments().ConvertAll(s => s.Name));
+        }
+
+        [TestMethod]
         public void RemoveTrailingComponentsTest_OnlyTrailingComponentsRemoved()
         {
             var message = new Message();

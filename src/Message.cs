@@ -693,8 +693,20 @@ namespace Efferent.HL7.V2
                 if (list.Count <= index)
                     return false;
 
+                int removedSequenceNo = list[index].SequenceNo;
+
                 list.RemoveAt(index);
                 SegmentCount--;
+
+                // Close the gap, so that a segment added later still goes to the end of the message
+                foreach (List<Segment> segments in SegmentList.Values)
+                {
+                    foreach (Segment segment in segments)
+                    {
+                        if (segment.SequenceNo > removedSequenceNo)
+                            segment.SequenceNo--;
+                    }
+                }
 
                 return true;
             }
